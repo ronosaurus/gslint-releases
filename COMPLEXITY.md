@@ -26,6 +26,10 @@ Measures complexity differently than cyclomatic: nesting multiplies the incremen
 java -jar gslint.jar complexity src --init-src-root src --metric cognitive
 ```
 
+## SARIF output and customizing it
+
+`complexity --format sarif` (not with `--limit`) writes one SARIF result per function whose score is at least `--min-score`, so a CI job can treat a high-complexity function as a finding. To add or change SARIF content (rule help, `security-severity`, a `contextRegion` of the surrounding lines, run-level `automationDetails`), pass `--sarif-customizer <class>` with a `SarifCustomizer` subclass on the classpath. The same class also works for `lint`, `quality --lint` and `duplicate`; for complexity each callback receives the function key and its metrics. A customizer that throws fails the run.
+
 ## Ranking Functions by Complexity (`--limit N`)
 
 When analyzing an entire project or folder, use `--limit N` to see the **top N most complex functions ranked across all scanned files**. This is useful for identifying hotspots and prioritizing refactoring efforts.
@@ -120,10 +124,16 @@ function simpleFunction(x : int) : int {
 <details>
 <summary>cognitive complexity examples</summary>
 
-Calculates SonarSource-style Cognitive Complexity for each member function in a Gosu class.
+Calculates SonarSource-style Cognitive Complexity for each function in a Gosu class,
+including constructors and property accessors.
 
 Based on the
 SonarSource Cognitive Complexity specification.
+As in the specification, a function with no branching scores 0; each branch, loop, catch,
+ternary, and logical-operator sequence adds to that, with extra points for nesting.
+
+New-syntax getters (`property get Name : T { ... }`) are not scored: Gosu does not
+keep their body in the parse tree.
 
 When `includeLambdaComplexity` is true, complexity inside lambda/block expressions
 is included and lambdas act as nesting contributors (B2). When false, lambda subtrees are
@@ -184,58 +194,58 @@ java -jar gslint.jar complexity src/CognitiveComplexityExample.gs \
     --metric-config "cognitive:includeLambdas=true"
 ```
 
-**Output** - `complexFunction` from `CyclomaticComplexityExample.gs` (`--metric cyclomatic`):
+**Output** - `complexFunction` from `CyclomaticComplexityExample.gs` (`--metric cyclomatic`; the fixture's own `// +1` comments are omitted):
 
 ```
-CyclomaticComplexityExample.gs · complexFunction(int, int)@30 · cyclomatic = 6
+CyclomaticComplexityExample.gs | complexFunction | cyclomatic = 6
 
- 30 │ function complexFunction(a : int, b : int) : int {
- 31 │   var result = 0
- 32 │
- 33 │   if (a > 0) {                                     // +1   if                             [2]
- 34 │     result += a
- 35 │   } else if (b > 0) {                              // +1   if                             [3]
- 36 │     result += b
- 37 │   }
- 38 │
- 39 │   for (i in 1..10) {                               // +1   foreach                        [4]
- 40 │     if (i % 2 == 0) {                              // +1   if                             [5]
- 41 │       result += i
- 42 │     }
- 43 │   }
- 44 │
- 45 │   while (result < 100) {                           // +1   while                          [6]
- 46 │     result += 10
- 47 │   }
- 48 │
- 49 │   return result
- 50 │ }
+ 30 |   function complexFunction(a : int, b : int) : int {
+ 31 |     var result = 0
+ 32 |
+ 33 |     if (a > 0) {                                     // +1   if                           [2]
+ 34 |       result += a
+ 35 |     } else if (b > 0) {                              // +1   if                           [3]
+ 36 |       result += b
+ 37 |     }
+ 38 |
+ 39 |     for (i in 1..10) {                               // +1   foreach                      [4]
+ 40 |       if (i % 2 == 0) {                              // +1   if                           [5]
+ 41 |         result += i
+ 42 |       }
+ 43 |     }
+ 44 |
+ 45 |     while (result < 100) {                           // +1   while                        [6]
+ 46 |       result += 10
+ 47 |     }
+ 48 |
+ 49 |     return result
+ 50 |   }
 ```
 
-**Output** - `example` from `CognitiveComplexityExample.gs` (`--metric cognitive`):
+**Output** - `example` from `CognitiveComplexityExample.gs` (`--metric cognitive`, which includes lambdas by default; only the annotated lines are shown):
 
 ```
-CognitiveComplexityExample.gs · example · cognitive = 13
+CognitiveComplexityExample.gs | example | cognitive = 14
 
- 10 │ function example(x : int, y : int) : int {
- 11 │   var total = 0
- 12 │
- 14 │   if (x > 0) {                                     // +1   if                             [2]
- 16 │   } else if (x < 0) {                              // +1   else-if                        [3]
- 19 │   } else {                                         // +1   else                           [4]
- 25 │   while (y > 0) {                                  // +1   while                          [5]
- 27 │     if (y % 2 == 0) {                              // +2   if (nesting=1)                 [7]
- 34 │   total += (x == 1 ? 1 : 2)                        // +1   ternary                        [8]
- 37 │   if ((x > 0 && y > 0 && total > 0) || (x == 0)) { // +3   if; &&; ||                    [11]
- 43 │     if (x == 99) {                                 // +1   if                             [12]
- 46 │   } catch (e : RuntimeException) {                 // +1   catch                          [13]
- 58 │   return total
- 59 │ }
+ 10 |   function example(x : int, y : int) : int {
+ 14 |     if (x > 0) {                                     // +1   if                           [1]
+ 16 |     } else if (x < 0) {                              // +1   else-if                      [2]
+ 21 |       total += 2                                     // +1   else                         [3]
+ 25 |     while (y > 0) {                                  // +1   while                        [4]
+ 27 |       if (y % 2 == 0) {                              // +2   if (nesting=1)               [6]
+ 34 |     total += (x == 1 ? 1 : 2)                        // +1   ternary                      [7]
+ 37 |     if ((x > 0 && y > 0 && total > 0) || (x == 0)) { // +3   if; ||; &&                   [10]
+ 43 |       if (x == 99) {                                 // +1   if                           [11]
+ 46 |     } catch (e : RuntimeException) {                 // +1   catch                        [12]
+ 52 |       if (total > 0) {                               // +2   if (nesting=1)               [14]
+ 59 |   }
 ```
 
-Reading the `[N]` column: the score starts at 1 (the per-function base), increases at each annotated line, and equals the reported total at the last annotation. Lines with no annotation contribute nothing.
+The `else` increment is shown on the first line of the else body (line 21), not on the `} else {` line. Line 52 is inside the block assigned to `fn`; the block counts as a nesting level, so its `if` costs +2. With `--metric-config "cognitive:includeLambdas=false"` that line is skipped and the total is 12.
 
-For cognitive complexity, multiple increments on the same line are merged into one annotation (line 37 above combines `if`, `&&`, and `||`).
+Reading the `[N]` column: the score starts at the metric's per-function base (1 for cyclomatic, 0 for cognitive), increases at each annotated line, and equals the reported total at the last annotation. Lines with no annotation contribute nothing.
+
+For cognitive complexity, multiple increments on the same line are merged into one annotation (line 37 above combines `if`, `||`, and `&&`).
 
 ---
 
@@ -267,71 +277,104 @@ java -jar gslint.jar astdump \
     --format json
 ```
 
-**Output** - `complexFunction` with `--annotate-complexity cyclomatic`:
+**Output** - `complexFunction` with `--annotate-complexity cyclomatic` (abridged: declarations, literals, identifiers, assignments and operator expressions are omitted, so some source lines have no nodes under them):
 
 Each `IFunctionStatement` node shows the function's total score. Every decision-point node shows `← +N  reason`.
 
 ```
 AST Dump: CyclomaticComplexityExample.gs
-IFunctionStatement  function complexFunction() -> int  [line 30]  ← cyclomatic=6
-├─ IVarStatement  var result  [line 31]
-├─ IIfStatement  [line 33]  ← +1  if
-│  ├─ IRelationalExpression  [line 33]
-│  ├─ IStatementList  [line 33]
-│  │  └─ IAssignmentStatement  [line 34]
-│  └─ IIfStatement  [line 35]  ← +1  if
-│     ├─ IRelationalExpression  [line 35]
-│     └─ IStatementList  [line 35]
-│        └─ IAssignmentStatement  [line 36]
-├─ IForEachStatement  [line 39]  ← +1  foreach
-│  └─ IStatementList  [line 39]
-│     └─ IIfStatement  [line 40]  ← +1  if
-│        ├─ IRelationalExpression  [line 40]
-│        └─ IStatementList  [line 40]
-│           └─ IAssignmentStatement  [line 41]
-├─ IWhileStatement  [line 45]  ← +1  while
-│  └─ IStatementList  [line 45]
-│     └─ IAssignmentStatement  [line 46]
-└─ IReturnStatement  [line 49]
+ 30 | function complexFunction(a : int, b : int) : int {
+    |  IFunctionStatement  function complexFunction(int, int) -> int  ← cyclomatic=6
+    |  └─ IStatementList
+ 31 | var result = 0
+    |     └─ IVarStatement  var result
+ 33 | if (a > 0) {  // +1
+    |     └─ IIfStatement  ← +1  if
+ 34 | result += a
+ 35 | } else if (b > 0) {  // +1
+    |        └─ IIfStatement  ← +1  if
+ 36 | result += b
+ 39 | for (i in 1..10) {  // +1
+    |     └─ IForEachStatement  ← +1  foreach
+    |        └─ LocalVarDeclaration  i : int
+ 40 | if (i % 2 == 0) {  // +1
+    |        └─ IIfStatement  ← +1  if
+ 41 | result += i
+ 45 | while (result < 100) {  // +1
+    |     └─ IWhileStatement  ← +1  while
+ 46 | result += 10
+ 49 | return result
+    |     └─ IReturnStatement
 ```
 
-**Output** - `example` with `--annotate-complexity cognitive`:
+**Output** - `example` with `--annotate-complexity cognitive` (lambdas excluded, the astdump default; abridged as above):
 
-The cognitive tree makes nesting costs visible: `IIfStatement [line 27]` is annotated `+2` because it sits one level inside the `while`. The `||` and `&&` chains on line 37 each appear as separate annotated nodes. `ICatchClause` appears as a sibling of the try body-`try` itself carries no annotation because it is not a nesting contributor.
+The cognitive tree makes nesting costs visible: the `IIfStatement` on line 27 is annotated `+2` because it sits one level inside the `while`. The `||` and `&&` chains on line 37 each appear as separate annotated nodes. `ICatchClause` appears as a sibling of the try body-`try` itself carries no annotation because it is not a nesting contributor.
 
 ```
 AST Dump: CognitiveComplexityExample.gs
-IFunctionStatement  function example() -> int  [line 10]  ← cognitive=13
-├─ IVarStatement  var total  [line 11]
-├─ IIfStatement  [line 14]  ← +1  if
-│  ├─ IRelationalExpression  [line 14]
-│  ├─ IStatementList  [line 14]
-│  └─ IIfStatement  [line 16]  ← +1  else-if
-│     ├─ IRelationalExpression  [line 16]
-│     └─ IStatementList  [line 16]
-├─ IWhileStatement  [line 25]  ← +1  while
-│  └─ IStatementList  [line 25]
-│     └─ IIfStatement  [line 27]  ← +2  if (nesting=1)
-│        ├─ IRelationalExpression  [line 27]
-│        └─ IStatementList  [line 27]
-├─ IConditionalTernaryExpression  [line 34]  ← +1  ternary
-├─ IIfStatement  [line 37]  ← +1  if
-│  └─ IConditionalOrExpression  [line 37]  ← +1  ||
-│     ├─ IConditionalAndExpression  [line 37]  ← +1  &&
-│     └─ IRelationalExpression  [line 37]
-├─ ITryCatchFinallyStatement  [line 42]
-│  ├─ IStatementList  [line 42]
-│  │  └─ IIfStatement  [line 43]  ← +1  if
-│  └─ ICatchClause  catch (RuntimeException e)  [line 46]  ← +1  catch
-└─ IReturnStatement  [line 58]
+10 | function example(x : int, y : int) : int {
+   |  IFunctionStatement  function example(int, int) -> int  ← cognitive=12
+   |  └─ IStatementList
+11 | var total = 0
+   |     └─ IVarStatement  var total
+14 | if (x > 0) {
+   |     └─ IIfStatement  ← +1  if
+15 | total++
+16 | } else if (x < 0) {
+   |        └─ IIfStatement  ← +1  else-if
+18 | total--
+21 | total += 2
+25 | while (y > 0) {
+   |     └─ IWhileStatement  ← +1  while
+   |        └─ IStatementList
+27 | if (y % 2 == 0) {
+   |           └─ IIfStatement  ← +2  if (nesting=1)
+28 | total += 10
+30 | y--
+34 | total += (x == 1 ? 1 : 2)
+   |           └─ ParenthesizedExpression
+   |              └─ IConditionalTernaryExpression  ← +1  ternary
+37 | if ((x > 0 && y > 0 && total > 0) || (x == 0)) {
+   |     └─ IIfStatement  ← +1  if
+   |        └─ IConditionalOrExpression  ||  ← +1  ||
+   |           └─ ParenthesizedExpression
+   |              └─ IConditionalAndExpression  &&  ← +1  &&
+   |                 └─ IConditionalAndExpression  &&  ← +1  &&
+   |           └─ ParenthesizedExpression
+38 | total += 3
+42 | try {
+   |     └─ ITryCatchFinallyStatement
+43 | if (x == 99) {
+   |        └─ IIfStatement  ← +1  if
+44 | throw new RuntimeException("boom")
+   |           └─ IThrowStatement
+   |              └─ INewExpression  java.lang.RuntimeException
+46 | } catch (e : RuntimeException) {
+   |        └─ ICatchClause  catch (java.lang.RuntimeException e)  ← +1  catch
+   |           └─ LocalVarDeclaration  e : java.lang.RuntimeException
+47 | total += 4
+51 | var fn = \ -> {
+   |     └─ IVarStatement  var fn
+   |        └─ IBlockExpression
+52 | if (total > 0) {
+   |           └─ IIfStatement
+53 | total++
+56 | fn()
+   |     └─ BlockInvocationStatement
+   |        └─ BlockInvocation
+58 | return total
+   |     └─ IReturnStatement
 ```
 
 #### Reading the tree output
 
+Each source line is printed once as `NN | source text`; the nodes that start on that line follow it, indented by depth. The annotations sit at the end of the node row:
+
 | Annotation | Meaning |
 |---|---|
 | `← cyclomatic=6` on `IFunctionStatement` | Total cyclomatic score for this function |
-| `← cognitive=13` on `IFunctionStatement` | Total cognitive score for this function |
+| `← cognitive=12` on `IFunctionStatement` | Total cognitive score for this function |
 | `← +1  if` | This node contributes 1 to the score; reason: if-branch |
 | `← +2  if (nesting=1)` | Nested inside one nesting contributor; costs 1 + 1 = 2 |
 | `← +1  &&` | First `&&` in a new logical-operator sequence |
