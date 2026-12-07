@@ -2,7 +2,7 @@
 
 Source-level static analysis for the [Gosu](https://gosu-lang.github.io/) programming language. Parses `.gs`, `.gsx`, `.gst`, and `.gsp` source files using the Gosu compiler's own AST API (`gw.lang.parser.*`) and reports violations in Text, JSON, SARIF.
 
-- Tested Gosu versions: 1.14.16, 1.14.29, 1.15.7, 1.17.13, 1.18.5, **1.18.7**, 1.18.8, 1.18.14
+- Tested Gosu versions: 1.14.29, 1.15.7, 1.17.12, 1.18.5, **1.18.7**, 1.18.11, 1.18.16
 - Gosu has been a stable language for over a decade so there should be flexibility with running a linter built for **1.18.7** against files designed for a previous version
 - Targets Java 11 bytecode for gosu-core parity; usable on JDK 11, 17, 21; peeked at upcoming 1.20.0-SNAPSHOT (JDK 25)
 
@@ -85,6 +85,8 @@ lib/bar.jar
 
 > **Local Maven repositories:** It's not recommended to generate the file by including all JAR files from a local Maven repository. Local repositories may track multiple versions of the same JAR. You should determine the runtime dependencies for your project and only include those JARs.
 
+**No Servlet API jar in the repository?** Web-app code usually gets it from the container at run time. `--bundled-stubs javax-servlet` (or `jakarta-servlet`, or both) makes the common Servlet API types resolve from built-in stubs instead of reporting them as unresolved; a real jar listed in `--additional-jars-file` always wins. Details: [COMMANDS.md](COMMANDS.md#bundled-stub-sets---bundled-stubs).
+
 The linter reports a resolution confidence summary at the end of each run:
 
 ```
@@ -100,7 +102,7 @@ Individual violations are flagged with `[⚠ type-incomplete]` in text output an
 
 ## Rule Reference
 
-See [RULES.md](RULES.md) for a comprehensive reference of all 185+ linting rules. For complexity metrics (cyclomatic and cognitive complexity), see [COMPLEXITY.md](COMPLEXITY.md).
+See [RULES.md](RULES.md) for a comprehensive reference of all 195+ linting rules. For complexity metrics (cyclomatic and cognitive complexity), see [COMPLEXITY.md](COMPLEXITY.md).
 
 ## Command-Line Usage
 
@@ -144,6 +146,8 @@ src
 --enable-rules
 *
 ```
+
+For now, use either an argument file or `--config`, not both: a run that has an `@argfile` and a `--config` file that sets flags is refused. A config file is the alternative to the argument file for wildcards too (`enable-rules=*` in the file never passes through `java.exe`); see [COMMANDS.md](COMMANDS.md#config-files).
 
 ### Running without the uber JAR
 
@@ -203,6 +207,8 @@ java -jar gslint.jar --include src --format sarif --init-src-root src
 # Markdown - a PR-summary comment for GitHub or Bitbucket
 java -jar gslint.jar --include src --format markdown --init-src-root src > out.md
 ```
+
+To add your own content to the SARIF output (rule help, `security-severity`, a few lines of code around each finding, a run `automationDetails.id`), write a `SarifCustomizer` subclass and name it with `--sarif-customizer com.example.MyCustomizer`. The flag works for `lint`, `quality --lint` (with `--output sarif:path`), `complexity` and `duplicate`, and can be repeated. A team that already ships a `--lint-hook` class can return the customizer from `LintHook.sarifCustomizer()` instead. A customizer that throws fails the run.
 
 The linter's output goes to `stdout`, so pipe it into a file (`... > report.txt`) or into another processor such as `jq` when you need structured filtering or CI artifact capture.
 
@@ -286,6 +292,8 @@ rule.too-many-throws.maxThrows=2
 EOF
 java -jar gslint.jar --include src --init-src-root src --config lint.properties
 ```
+
+`--config` can be repeated (`--config common.properties lint.properties`; a later file wins), and a file can also hold any flag of the command as `flag-name=value` (`include=src`, `format=json`, `exclude=**/generated/**`). A flag typed on the command line replaces the files' value for that flag. `rule.*`, `skip-rules`, `skip-path-patterns`, `init-src-roots`, `generated-markers` and `generated-marker-scan-lines` keep the meaning described here and stay additive with the command line. All other commands that take `--include` read config files the same way; see [COMMANDS.md](COMMANDS.md#config-files) for the layering rules, `--set` and `key+=value`.
 
 ### Custom severity
 
@@ -372,11 +380,14 @@ java -jar gslint.jar --include src/ --init-src-root src --additional-jars-file /
 | `--enable-rules <list>` | Comma-separated rule tokens (globs allowed) to switch on even if disabled by default; combine with `--skip-rules` (a rule in both stays skipped) | - |
 | `--rules-only-custom` | Skip all built-in rules; use only with `--rules` to specify custom rules (incompatible with `--skip-rules`) | `false` |
 | `--enable-experimental-rules` | Enable experimental Manifold-awareness rules | `false` |
-| `--config <file>` | Properties file with rule configuration | - |
+| `--config <file>...` | Properties file(s) with rule configuration (`rule.<rule>.<key>=value`) and any flag of the command as `flag-name=value`; repeatable, a later file wins, a flag typed on the command line wins over the files (see [COMMANDS.md](COMMANDS.md#config-files)) | - |
+| `--set <key=value>...` | Setting in the config-file syntax applied after every file: `--set usages=false` switches a flag off, `--set include+=extra` adds to a list | - |
 | `--rule-config <str>` | Inline rule configuration (`rule:key=value;rule2:key=value`) | - |
 | `--format <fmt>` | Output format: `text`, `json`, `sarif`, `intellij` (alias `idea`), `markdown` (alias `md`) | `text` |
+| `--sarif-customizer <class>` | `SarifCustomizer` subclass that edits the SARIF output (repeatable; also `quality`, `complexity`, `duplicate`) | - |
 | `--init-src-root <path>` | Source root for Gosu runtime/type resolution. Required to properly resolve types and package structures. Can be specified multiple times for multiple roots. | - |
 | `--additional-jars-file <file>` | JAR paths for type resolution (one per line or semicolon-separated) | - |
+| `--bundled-stubs <names>` | Built-in stand-ins for the Servlet API when the real jar is not on the classpath: `javax-servlet`, `jakarta-servlet` (comma-separated). A real jar wins; see [COMMANDS.md](COMMANDS.md#bundled-stub-sets---bundled-stubs) | - |
 | `--include-generated` | Analyze generated code too: turns off the `@Generated`, `--skip-path-patterns` and `--generated-markers` filtering | `false` |
 | `--skip-path-patterns <globs>` | Skip files whose path relative to the source root matches a glob (e.g. `generated/**,**/gen/**`) | - |
 | `--generated-markers <text,...>` | Treat files whose header contains any of these strings (case-insensitive) as generated and skip them | - |

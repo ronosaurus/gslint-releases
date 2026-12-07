@@ -2,7 +2,7 @@
 
 > **Rule philosophy:** This project ships a curated set of language-level rules that work across any Gosu codebase. It serves as a foundational component for larger code quality efforts and will not reach feature parity with general-purpose linters. If you're building a Gosu framework or application platform, write custom rules targeting your domain APIs.
 
-185+ rules across several categories, listed alphabetically. Each section shows the CLI rule token, what it detects (including any configurable options), and FAIL/PASS examples drawn from the test fixtures.
+195+ rules across several categories, listed alphabetically. Each section shows the CLI rule token, what it detects (including any configurable options), and FAIL/PASS examples drawn from the test fixtures.
 
 <!-- BEGIN:rules -->
 ### dataflow
@@ -11,22 +11,25 @@
 |-------|---------|
 | `closed-resource-return` | Flags a function that returns the resource declared by its own using block, so the caller receives it already closed. |
 | `ctor-delegation-param` | Flags constructor parameters not forwarded in explicit 'this(...)' delegation calls. |
-| `dead-assignment` | Flags variables assigned but never read before being overwritten or going out of scope. |
+| `dead-assignment` | Flags a local assigned a non-trivial value that is overwritten before it is read. |
 | `dead-null-check` | Flags a null check on a variable that is already provably non-null - just constructed, or already guarded by an earlier early-return check. |
 | `identity-return` | Flags functions that perform work but return their input parameter unchanged. |
-| `null-return` | Flags functions that return 'null' directly; prefer 'Optional' or an empty collection. |
+| `null-return` | Flags functions with a collection, map or array return type that return 'null'; return an empty one instead. |
 | `self-assignment` | Flags an assignment of a variable, field or property to itself, such as x = x or this.x = this.x. |
+| `setter-ignores-value` | Flags a property setter that never reads its value parameter. |
 | `unused-ctor-params` | Flags constructor parameters that are never read. |
+| `unused-local` | Flags a local variable that is declared and never mentioned again. *(disabled by default - activate with `--enable-rules unused-local`)* |
+| `unused-loop-index` | Flags a for-each 'index' or 'iterator' variable that the loop body never reads. |
 | `unused-private-member` | Flags private fields and functions that are never referenced within their top-level class. |
+| `unused-private-parameter` | Flags a parameter of a private function that is never read. *(disabled by default - activate with `--enable-rules unused-private-parameter`)* |
+| `wrong-null-guard-operator` | Flags a null guard with an inverted operator, or one that comes after the access it should protect. |
 
 <details>
 <summary>closed-resource-return examples</summary>
 
-Flags a function that returns the variable its own `using` block declares. The
-`using` statement calls `close()` on the resource when the block ends, and a
-`return` inside the block leaves through that same exit, so the caller receives a
-resource that is already closed. The failure usually shows up later, far from the cause, as a
-"stream closed" error.
+Flags a `return` of the variable that the enclosing `using` block declares, also in
+parentheses or behind a cast such as `r as Reader`. The block closes the resource on the way
+out, so the caller receives it already closed.
 
 ```gosu
 // Noncompliant: the reader is closed before the caller can read from it
@@ -44,28 +47,11 @@ function firstChar(path : String) : int {
 }
 ```
 
-What is flagged: a `return` inside the `using` body whose value is the declared
-variable itself, in parentheses or behind reference casts that keep the same object (for
-example `r as Reader`). A cast that converts the value, such as `r as String`, yields
-a different object and is not flagged. Every cast layer is checked on its own.
-
-Not flagged: returning something derived from the resource (`r.read()`); wrappers and
-lazy views over it (`new Foo(r)`, a stream over `r`); the `using (existing)`
-form, which declares no variable; lambdas and anonymous classes that capture and return the
-resource later; and lambdas inside constructors or field initializers, because this rule only
-inspects functions. A `using` inside a lambda is checked, and its finding carries the
-name of the enclosing function.
-
-Only resources whose declared type is an `AutoCloseable` or a Gosu
-`IDisposable` are checked. A lock or `IReentrant` in a `using` is released
-with unlock() or exit(), not close(), so returning it is fine. A resource whose type does not
-resolve is skipped, so a missing dependency makes the rule quieter, never noisier.
-
-Some JDK types have a `close()` that does nothing, so the object stays usable:
-`ByteArrayOutputStream`, `ByteArrayInputStream`, `StringWriter` and
-`CharArrayWriter`. A variable of exactly one of these types is skipped. A subclass is
-still flagged, because it may override `close()`. The check goes by the declared type, so
-a no-op type declared as a wider type (for example `OutputStream`) is still flagged.
+Not flagged: values derived from the resource (`r.read()`), wrappers over it
+(`new Foo(r)`), the `using (existing)` form, lambdas that return it later, locks and
+other non-closeable resources, unresolved types, and types whose `close()` does nothing
+(`ByteArrayOutputStream`, `ByteArrayInputStream`, `StringWriter`,
+`CharArrayWriter`) when declared as exactly that type.
 
 </details>
 <details>
@@ -153,14 +139,8 @@ function example() {
 }
 ```
 
-### Algorithm
-
-Walks the top-level statements of each function body in document order,
-maintaining a map of variable name → most recent unread write. When a
-variable is written again before it is read, the earlier write is flagged.
-Control-flow statements (if, for, while, try, switch) conservatively flush
-any variable they touch from the pending map - assignments inside branches
-are not flagged to avoid false positives.
+Only straight-line code is checked. An assignment inside an `if`, loop, `try` or
+`switch` is not flagged.
 
 </details>
 <details>
@@ -168,7 +148,8 @@ are not flagged to avoid false positives.
 
 Flags a `!= null` check on a local variable or parameter that is provably redundant
 because the variable was either just constructed with `new`, or was already guarded by an
-earlier `== null` check whose branch unconditionally returns or throws.
+earlier `== null` check whose branch unconditionally returns or throws. Only an `if`
+whose entire condition is the `!= null` check is examined.
 
 ### Flagged - checking a freshly-constructed value
 ```gosu
@@ -205,6 +186,9 @@ function example(item : Item) {
 }
 ```
 
+A reassignment inside a `using` block, or inside any other statement the walk does not
+name, also makes the earlier fact unknown.
+
 ### Not flagged - break/continue does not prove non-null for the rest of the function
 ```gosu
 function example(items : List<Item>) {
@@ -220,7 +204,7 @@ function example(items : List<Item>) {
 ```
 
 Fields are never tracked (any method call may reassign them), and neither is a local that
-some lambda in the function assigns to (calling the lambda may null it).
+some lambda or anonymous class in the function assigns to (calling it may null the variable).
 
 </details>
 <details>
@@ -238,20 +222,28 @@ function processNames(names : List<String>) : List<String> {
 }
 ```
 
-Pure pass-through functions with no other work are not flagged (intentional).
+By default a return of a parameter is flagged only when the function also has a local of the
+return type derived from that parameter, as above. Pure pass-through functions, functions with
+another return of a different value, and parameters that are reassigned or mutated are not flagged.
+
+Config: `requireTransformVar` (default `true`; `false` flags any such return,
+pass-throughs included), `treatVoidCallsAsWrites` (default `true`),
+`treatReceiverCallsAsWrites` (default `false`) and `mutatingMethodPatterns`
+(comma-separated globs of method names that count as writes).
 
 </details>
 <details>
 <summary>null-return examples</summary>
 
-Detects functions whose declared return type is a `List` (or subtype) or an array,
-and that contain a `return null` anywhere in their body.
+Detects functions whose declared return type is a collection (any `Iterable`, such as
+`List` or `Set`), a `Map` or an array, and that contain a literal
+`return null` (optionally cast). `return x ? null : y` is not detected.
 
 Returning `null` from a collection-typed function is a common source of
 `NullPointerException` at call sites that iterate the result without a null check.
 The preferred alternatives are returning an empty collection or an empty array.
 
-### Flagged - return type is List/array and body contains `return null`
+### Flagged - collection, map or array return type and body contains `return null`
 ```gosu
 function getItems() : List<String> {
   if (someCondition) {
@@ -309,7 +301,9 @@ Mirrors the Gosu compiler warning `MSG_SILLY_ASSIGNMENT`, which is normally only
 visible in an IDE. The rule adds the member-chain forms (`this.x = this.x`,
 `other.x = other.x`) that the compiler does not check. Those forms are flagged only for
 plain fields; assigning a real property to itself (`bean.Name = bean.Name`) runs the
-setter, which is sometimes done on purpose, so it is left alone.
+setter, which is sometimes done on purpose, so it is left alone. A chain is only compared when
+every step is a plain field: a call or a property getter in the chain (`nodes.get(0).val = nodes.get(1).val`) can give a different object each time, so the statement is not reported, even
+when both sides are written identically (a known limit).
 
 ```gosu
 // Noncompliant
@@ -325,6 +319,41 @@ construct(name : String) {
   _name = name
 }
 ```
+
+</details>
+<details>
+<summary>setter-ignores-value examples</summary>
+
+Flags a property setter that never reads the value it is given, so whatever the caller
+assigned is silently thrown away.
+
+```gosu
+// Noncompliant: 'n' is never used, the assignment is discarded
+property set Name(n : String) {
+  _name = "fixed"
+}
+
+// Noncompliant: assigns the field to itself
+property set Name(n : String) {
+  _name = _name
+}
+
+// Compliant
+property set Name(n : String) {
+  _name = n
+}
+```
+
+To stay safe when types do not resolve, any mention of the parameter's name in the body (a
+read, a write, a comment, a string or a member of the same name) keeps the rule silent.
+
+Not flagged: an empty setter, a setter whose only statement is a `throw` (the usual
+way to make a property read-only), overrides, setters with no written body (an `as Name` property
+or an interface or abstract declaration), and getters.
+
+An `override` setter is not flagged: ignoring writes is the usual way to implement a
+read-only adapter or an "unsupported" stub of an interface property, and the signature is
+dictated by the base type.
 
 </details>
 <details>
@@ -355,97 +384,151 @@ construct(name : String, value : int) {
 
 </details>
 <details>
-<summary>unused-private-member examples</summary>
+<summary>unused-local examples</summary>
 
-Flags private fields and private functions that are declared but never read or called
-anywhere in the top-level class that contains them.
+Flags a local variable that is declared and never mentioned again.
 
-### Flagged - private field never read
 ```gosu
-class Example {
-  private var _cache : String     // VIOLATION: never referenced anywhere in the class
-
-  function doWork() : void {
-    print("done")
-  }
+function report() {
+  var total = 0          // Noncompliant: never used
+  var name : String      // Noncompliant: never used
+  var saved = save()     // Noncompliant: keep the call, drop the variable
+  var used = 1
+  print(used)            // Compliant
 }
 ```
 
-### Flagged - only a different object's member of the same name is used
+This rule is off by default. Turn it on with `--enable-rules unused-local`.
+
+Any mention counts as a use, including a plain assignment, so a variable that is only ever
+written (`var c = 1; c = 2`) is not reported. A read inside a lambda, an anonymous class or
+a string template counts. When the initializer calls something or creates an object, the message
+says to keep the call and remove only the variable, because deleting the whole line would delete
+the side effect.
+
+Not flagged: function parameters, fields, catch variables, for-each variables, variables
+declared by a `using` statement, and any variable in the top level of a `.gsp`
+program or `.gst` template (those can be supplied from outside).
+
+</details>
+<details>
+<summary>unused-loop-index examples</summary>
+
+Flags a `for` loop whose `index` or `iterator` clause declares a variable
+that the loop body never reads.
+
+```gosu
+// Noncompliant: 'i' is never used
+for (item in items index i) {
+  process(item)
+}
+
+// Noncompliant: 'it' is never used
+for (item in items iterator it) {
+  process(item)
+}
+
+// Compliant
+for (item in items index i) {
+  process(item, i)
+}
+```
+
+The clause is dead weight: Gosu has to keep a counter or an iterator alive for it. Remove the
+clause, or use the variable. Any mention of the name in the body counts, even in a comment or a
+string. A loop that declares both clauses and uses neither is reported twice, once per clause.
+
+</details>
+<details>
+<summary>unused-private-member examples</summary>
+
+Flags private fields and functions that are never read or called anywhere in their top-level class.
+
 ```gosu
 class Example {
-  private function helper() : void { }   // VIOLATION: service.helper() is a different method
+  private var _unused : String           // Noncompliant
+  private function helper() : void { }   // Noncompliant: service.helper() is another method
+
+  private var _cache : String            // Compliant: used below
 
   function doWork(service : Service) : void {
+    this._cache = "value"
     service.helper()
   }
 }
 ```
 
-### Not flagged - referenced from another member, in any form
+A use by an enclosing or nested class counts, and a call counts only for the overload it targets.
+Fields that back a property are not reported. A class declaring `$getProperty`,
+`$setProperty`, `$invokeMethod` or a `Missing` form of these is skipped, as they
+can reach members by name. Interfaces and enums are not checked.
+
+</details>
+<details>
+<summary>unused-private-parameter examples</summary>
+
+Flags a parameter of a private function that nothing in the function reads.
+
 ```gosu
-class Example {
-  private var _cache : String
-  private function helper() : void {
-    print("helping")
+class Report {
+  // Noncompliant: 'unit' is never used
+  private function format(value : int, unit : String) : String {
+    return "" + value
   }
 
-  function doWork() : void {
-    this._cache = "value"   // OK - field is written
-    helper()                // OK - function is called (bare, no receiver)
+  // Compliant
+  private function formatWithUnit(value : int, unit : String) : String {
+    return value + " " + unit
   }
 }
 ```
 
-### Not flagged - a nested class's private member used by the enclosing class
-```gosu
-class Schedule {
-  static class Task {
-    var Done : boolean          // OK - fields are private by default, but Schedule reads it
-  }
+This rule is off by default because an unused parameter is sometimes deliberate (symmetry
+with sibling functions). Turn it on with `--enable-rules unused-private-parameter`.
 
-  function isDone(t : Task) : boolean {
-    return t.Done
-  }
+Only private functions (instance and static) are checked; a public function's signature is
+API that callers outside the file may rely on. Not flagged: constructors (see
+`unused-ctor-params`), a function referenced through a feature literal such as
+`#helper(String)`, a function with any annotation (frameworks bind by reflection), an
+empty or throw-only body (a stub), property accessors, and every function of a class that
+declares a `$`-prefixed dynamic-dispatch method. To stay safe when types do not resolve,
+any mention of the parameter's name in the body (a write, a comment, a string or a member of the
+same name) keeps the rule silent.
+
+The line reported is the function declaration, which starts at its first annotation or
+modifier.
+
+</details>
+<details>
+<summary>wrong-null-guard-operator examples</summary>
+
+Flags a null guard whose operator is inverted, so the access runs exactly when the value is null, or
+that comes after the access it should protect.
+
+```gosu
+// Noncompliant
+if (name != null || name.length() > 3) { ... }   // right side runs only when name is null
+if (name == null && name.length() > 3) { ... }
+if (name == null) {
+  print(name.length())                           // runs only when name is null
+}
+if (pet.Name == "Rex" && pet != null) { ... }    // checked too late
+
+// Compliant
+if (pet != null && pet.Name == "Rex") { ... }
+if (name == null || name.length() > 3) { ... }
+if (name != null && name.length() > 3) { ... }
+if (name != null) {
+  print(name.length())
 }
 ```
 
-### Not flagged - class uses Gosu's dynamic-dispatch interceptors
-```gosu
-class Example {
-  private var _amount : Object   // OK - rule cannot see string-keyed access below,
-                                 // so the whole class is skipped
-
-  function $getProperty(name : String) : Object {
-    return _amount   // real usage is invisible to a static "collect all references" scan
-  }
-}
-```
-
-### Algorithm
-
-For each class, first checks whether it declares any of the six Gosu dynamic-dispatch
-interceptor methods (`$getProperty`, `$setProperty`, `$invokeMethod`, and
-their `Missing` counterparts). Those methods let a class read or write fields by a
-runtime string key (e.g. `_properties[name]`) - a pattern that produces no identifier
-or member-access node naming the real field anywhere in the AST. Since the rule cannot see
-that kind of access, the entire class is skipped when any of those methods is present. This
-pattern is rare in modern Gosu code, so it is documented as an unsupported case rather than
-gating the whole rule behind an experimental flag.
-
-Otherwise, it collects every private field (`IVarStatement.isPrivate()`) and every
-private function (`Modifier.isPrivate(dfs.getModifiers())`) declared directly on the
-class. Fields that back a property (`as Name`, or the field Gosu synthesizes for a
-`property get Name : T { ... }`) are skipped - they are read through the property.
-
-References are gathered from the whole top-level class and every class nested in it,
-because private members are visible anywhere inside that nest. Every reference is resolved to
-the class that actually declares the member: `other.helper()` or `other._cache`
-on a different type does not count, and a call is matched to the exact overload it targets.
-A bare name that is not a local variable or parameter counts for the class it is written in
-and the classes enclosing it. A private property accessor counts as used when its property is
-referenced. A declared private member with no matching reference is flagged at its
-declaration line.
+Checked accesses are those that throw on null: method calls, property reads and array access. Not
+flagged: `x?.foo()`, static calls, `for (e in x)`, Java getter-style calls such as
+`getName()` (null-safe in Gosu), accesses inside a lambda, a variable assigned before the
+access, and unresolved types. Fields are compared only between adjacent operands, and only
+locals and parameters are followed into the block of `if (x == null)`. The
+too-late check covers locals and parameters within one `||` / `&&` chain.
 
 </details>
 
@@ -472,6 +555,7 @@ declaration line.
 | `prefer-stringbuilder` | Flags StringBuffer usage; prefer StringBuilder which avoids unnecessary synchronization in single-threaded code. |
 | `public-field` | Flags public instance fields; prefer private fields with public getter/setter. |
 | `raw-type` | Flags use of raw generic types without type parameters (e.g., 'List' instead of 'List<T>'). |
+| `redundant-uses` | Flags a uses statement that is a duplicate or names a type already in scope by default. |
 | `reusable-object-static` | Flags non-static class fields holding types that are expensive to construct and thread-safe, such as ObjectMapper or Pattern. |
 | `static-concurrent-map` | Flags static ConcurrentHashMap fields with no remove/clear call; entries accumulate forever in long-running servers. |
 | `static-hashmap` | Flags static HashMap/LinkedHashMap fields that are not thread-safe; prefer ConcurrentHashMap. |
@@ -526,11 +610,16 @@ Deep inheritance hierarchies are fragile - changes to any level can cascade
 unpredictably, and understanding the full behavior requires reading many files.
 Many direct interfaces suggest a class is absorbing too many responsibilities.
 
+The depth counts the Gosu classes above the class, plus one for the first Java superclass. The
+superclasses of that Java class (the JDK's own exception hierarchy, for example) are not counted: the
+author cannot remove them, so an exception class two Gosu levels below `IllegalArgumentException`
+is depth 3, not 6.
+
 Configuration: `--rule-config deep-inheritance:maxDepth=5,maxInterfaces=5`
 
 ```gosu
 // Noncompliant (depth 6 with default maxDepth=5)
-class F extends E { }  // E extends D extends C extends B extends A
+class G extends F { }  // F extends E extends D extends C extends B extends A
 
 // Noncompliant (6 interfaces with default maxInterfaces=5)
 class Kitchen implements Washable, Dryable, Storable, Countable, Measurable, Weighable { }
@@ -545,7 +634,8 @@ class OrderService extends AbstractService implements Auditable { }
 
 Detects delegate fields whose constituent interface methods conflict with
 explicitly declared methods in the same class. When a class both declares
-a method and delegates an interface containing the same method signature,
+a method and delegates an interface containing the same method signature (the name and the
+parameter types, so an overload such as `doWork(int)` does not count),
 the explicit method silently shadows the delegated one, which can mask bugs
 if the delegation was intended to forward calls.
 
@@ -565,14 +655,18 @@ class Wrapper implements IFoo {
 }
 ```
 
+A member that two delegates of the class both supply is not reported: the compiler requires the
+class to implement it explicitly (see `duplicate-delegate`).
+
 </details>
 <details>
 <summary>duplicate-delegate examples</summary>
 
-Detects two or more `delegate` fields that represent the same interface,
-which causes the Gosu compiler to synthesize duplicate forwarding methods for
-all interface members. The last delegate wins, making the earlier one(s) dead code
-and a source of confusion.
+Detects two or more `delegate` fields that represent the same interface.
+Gosu cannot pick one delegate to forward the shared members to, so the class has to implement
+each shared member explicitly (a class that does not is rejected with "Delegate member
+conflict"), and once it does, neither delegate forwards those members on its own - only the
+explicit member runs. Two delegates for one interface are worth a second look.
 
 Delegates are grouped by the interface's fully-qualified name, not its simple name -
 two distinct interfaces that happen to share a simple name in different packages
@@ -597,35 +691,21 @@ delegate _b represents IBar   // distinct interfaces - OK
 <details>
 <summary>enhancement-shadows-member examples</summary>
 
-Flags an enhancement member that can never be called, and a method that hides an enhancement
-method.
+Flags an enhancement member that can never be called, and a method that hides an enhancement method.
 
-**Shadowed enhancement member.** An enhancement adds members to an existing type, but it
-cannot replace one the type already has. If the type already defines `length()`, the
-type's own version always wins and the enhancement's `length()` is dead code that looks
-live. The same applies to a property, and to the methods every type inherits from
-`Object`: an enhancement `toString()` on any other type is never called. A method
-with the same name but a different parameter list is a new overload and is fine.
+**Shadowed member.** If the enhanced type already has a method or property of the same name
+and parameters (including those from `Object`, such as `toString()`), the type's own
+version always wins. A JDK upgrade can create this: Gosu's own `String.repeat(int)`
+enhancement is shadowed on Java 11, and the two versions differ on negative counts. The rule checks
+against the JDK it runs on, so analyze under the one you deploy on.
 
-**A JDK upgrade can create these.** A shadow does not have to be a mistake when the
-enhancement was written. An enhancement that adds a method the JDK lacked becomes dead code the
-day a newer JDK adds a method with the same name and parameters, because from then on the JDK's
-version wins. Gosu's own standard-library `String.repeat(int)` enhancement is an example: it
-is shadowed on Java 11 and later. The two versions can also disagree on edge cases (that
-enhancement treats a negative count as zero, while the JDK's `repeat` throws), so after an
-upgrade the callers are now running the JDK's behavior even though the enhancement still reads
-as if it applies. The rule compares against the members of the JDK it runs on, so analyze under
-the JDK you deploy on.
+**Hidden enhancement method.** A class method with the same signature as an enhancement method
+on a parent type makes the call depend on the variable's declared type. Rename one.
 
-**Hidden enhancement method.** If a class declares a method with the same signature as an
-enhancement method on its parent type, which one runs depends on the declared type of the
-variable (enhancement methods are chosen at compile time), so the same object can behave
-differently depending on how it is declared. Rename one of them.
-
-Mirrors the Gosu compiler warnings `MSG_CANNOT_OVERRIDE_FUNCTIONS_IN_ENHANCEMENTS`,
+Mirrors the compiler warnings `MSG_CANNOT_OVERRIDE_FUNCTIONS_IN_ENHANCEMENTS`,
 `MSG_CANNOT_OVERRIDE_PROPERTIES_IN_ENHANCEMENTS` and
-`MSG_MASKING_ENHANCEMENT_METHODS_MAY_BE_CONFUSING`, which are normally only visible in an
-IDE. Silent when the enhanced type cannot be resolved.
+`MSG_MASKING_ENHANCEMENT_METHODS_MAY_BE_CONFUSING`. Silent when the enhanced type cannot be
+resolved.
 
 ```gosu
 // Noncompliant
@@ -652,7 +732,7 @@ type parameter pointless. The most common occurrences are typos like
 `T extends Objects` (intending the root `Object`) and over-constrained
 bounds like `T extends String` or `T extends Integer`.
 
-Interface bounds (`T extends Comparable`) and abstract class bounds
+Interface bounds (`T extends Comparable<T>`) and abstract class bounds
 (`T extends Number`) are not flagged.
 
 ```gosu
@@ -701,6 +781,9 @@ This is an opt-in architectural rule for projects that want a deny list of APIs 
 that should not appear in normal application code, such as Java serialization streams,
 low-level security primitives, or framework-internal classes.
 
+Checked: fields, locals with a written type, and `new` expressions. Parameter types,
+return types, property types and inferred locals are not checked.
+
 Configuration:
 `--rule-config forbidden-types:forbiddenTypes=ObjectInputStream,ObjectOutputStream`
 
@@ -721,10 +804,8 @@ evades a ban on `javax.naming.directory.DirContext`
 because "MyDirectoryClient" never contains that substring. Set `checkHierarchy=true` to
 additionally flag any declaration/instantiation whose resolved type IS a configured
 type or a subtype/implementor of one, in addition to the existing substring match. Note the
-configured pattern must itself resolve to a real type for the hierarchy check to engage - a
-package prefix like `javax.naming` (with no trailing class name) never resolves via
-`TypeSystem.getByFullNameIfValid` and so only ever participates in the substring check,
-same as before this flag existed:
+configured pattern must be a full type name for the hierarchy check to apply - a package prefix
+like `javax.naming` only takes part in the substring check:
 `--rule-config forbidden-types:forbiddenTypes=javax.naming.directory.DirContext,checkHierarchy=true`
 
 ```gosu
@@ -747,8 +828,9 @@ with access to the compiled JAR or repository history. There is no legitimate pr
 use of a string literal as a key - keys must be loaded from a secrets manager, key store,
 or environment configuration at runtime.
 
-Targeted key-spec constructors: `SecretKeySpec`, `DESedeKeySpec`,
-`IvParameterSpec`, `PBEKeySpec`.
+Targeted key-spec constructors: `SecretKeySpec`, `DESKeySpec`,
+`DESedeKeySpec`, `IvParameterSpec`, `PBEKeySpec`. A key held in a variable
+or constant (`KEY.getBytes()`) is not followed.
 
 ```gosu
 // Noncompliant - key embedded as a string literal
@@ -917,13 +999,13 @@ public class Greeter {
 }
 ```
 
-A field is considered compliant when it is `private` (or internal/protected)
-AND declares a property name via the `as ` clause
-(`IVarStatement.hasProperty()` returns `true`).
+A private, internal or protected field is not reported, with or without an
+`as PropertyName` clause: the rule only fires on fields that are explicitly `public`.
 
-A field that is neither public nor has an `as` property clause
-(e.g. a purely private backing field with no accessor) is also considered
-compliant - the rule only fires on fields that are explicitly `public`.
+Static fields are not reported: the rule is about instance state, and a public constant such as
+`public static final var MAX_ITEMS : int = 10` has no property form. A public static that can be
+reassigned is covered by `mutable-constant` (UPPER_SNAKE_CASE names) or
+`mutable-static-field` (other names, disabled by default).
 
 </details>
 <details>
@@ -945,26 +1027,59 @@ private var _name  : String        // OK - String is not a generic type
 private var _count : int           // OK - primitive
 ```
 
+Gosu's `Type` is exempt, and a raw type used as a type argument
+(`Map<String, List>`) is not reported.
+
+</details>
+<details>
+<summary>redundant-uses examples</summary>
+
+Flags a `uses` statement that changes nothing: an exact duplicate of an earlier
+statement, a type from the file's own package, or a type from a package Gosu already searches
+(`gw.lang`, `java.lang`, `java.util`, `dynamic`).
+
+```gosu
+// Noncompliant
+uses java.util.ArrayList    // java.util is searched by default
+uses java.util.ArrayList    // duplicate
+uses example.Helper         // same package as this file
+
+// Compliant
+uses java.sql.Date          // java.sql is not searched by default
+```
+
+An exact duplicate is reported unless its type does not resolve. The other two cases are
+reported only when removing the statement cannot change what a name means. An explicit
+`uses` outranks a same-named type in the file's own package or in an earlier default
+package, so such a statement is kept. The rule stays silent when it cannot be sure: a nested
+type (`uses java.util.Map.Entry`), a wildcard statement, feature-space statements
+(`uses java.lang.Math#*`), a type that does not resolve, another explicit `uses`
+of the same simple name, and every statement of a file that has a wildcard `uses` or
+`--additional-default-packages` (a missing jar could hide a type that shadows the name).
+The own-package check trusts the source roots; a same-named type that lives only in a jar
+missing from the classpath is not seen.
+
+This rule asks "does the statement change resolution"; `unused-uses` asks "is the name
+written anywhere". A duplicate that is also unused is reported by both.
+
 </details>
 <details>
 <summary>reusable-object-static examples</summary>
 
-Flags non-static class fields whose type is a well-known reusable object - one that is
-expensive to construct and thread-safe by design (e.g. `ObjectMapper`, `Pattern`).
-Such objects should be declared `static` so they are created once and shared across
-all instances of the class rather than re-allocated on every construction.
+Flags non-static fields holding a reusable object that is expensive to build and thread-safe, such
+as `ObjectMapper` or `Pattern`. Declare it `static` so it is created once.
+
+Reported only when `static` would not change the meaning: the field has an initializer that
+reads no instance state, and it is `final`, or `private` and never reassigned in the
+file (with no writable `as` property).
 
 Configuration:
 
-  - `extraTypes` - additional types to flag (comma-separated FQNs or simple names)
-  - `disableDefaults=true` - replace the built-in list with only `extraTypes`
-  - `excludeAnnotations` - skip classes bearing any of these annotations
-      (comma-separated simple names, e.g. `Singleton,Plugin`)
-  - `excludeBaseClasses` - skip classes extending any of these base classes
-      (comma-separated simple names, e.g. `BasePlugin`)
-
-Types not in the built-in list but commonly worth adding via `extraTypes`:
-`ExecutorService`, `DataSource`, `Validator`.
+  - `extraTypes` - additional thread-safe types (comma-separated names), for example
+      `ExecutorService`, `DataSource` or `Validator`
+  - `disableDefaults=true` - use only `extraTypes`
+  - `excludeAnnotations` - skip classes with these annotations (e.g. `Singleton`)
+  - `excludeBaseClasses` - skip classes extending these (e.g. `BasePlugin`)
 
 ```gosu
 // Noncompliant
@@ -982,52 +1097,21 @@ class MyService {
 <details>
 <summary>static-concurrent-map examples</summary>
 
-Flags `static` `ConcurrentHashMap` fields that have no
-eviction call (`remove`, `clear`, or `removeIf`) anywhere in the class.
+Flags `static` `ConcurrentHashMap` fields that a function writes to (`put`,
+`compute`, `merge` and the like) while no function of the class calls `remove`,
+`clear` or `removeIf` on them. Such a cache grows
+for the life of the server; consider Guava `Cache` or Caffeine, which can expire entries.
 
-A static `ConcurrentHashMap` is a common pattern for an in-process cache.
-`ConcurrentHashMap` is thread-safe, so concurrent access is not the concern here -
-the risk is unbounded memory growth. In a long-running server that goes weeks without a
-restart or redeploy, entries that should have expired hours ago continue to accumulate,
-eventually causing memory pressure or stale-data bugs.
-
-The correct fix is to replace the bare map with a proper caching library such as
-Guava `Cache` or Caffeine, which support TTL expiry, max-size eviction, and
-optional soft/weak references - all without changing the calling code significantly.
-
-### Flagged
 ```gosu
-// No eviction anywhere in the class - entries accumulate forever
+// Noncompliant - entries are added and never evicted
 static var _sessionCache : ConcurrentHashMap<String, Session>
-static var _typeIndex    : java.util.concurrent.ConcurrentHashMap<String, IType>
-```
+function remember(id : String, s : Session) { _sessionCache.put(id, s) }
 
-### Not flagged
-```gosu
-// Non-static - bounded to the object's lifetime, not a shared global
-var _localCache : ConcurrentHashMap<String, Object>
-
-// Lookup-only: no put/compute/merge anywhere on this field - populated at
-// init time and never grown at runtime, so unbounded growth is impossible
-static var _codes : ConcurrentHashMap<String, Integer> = buildCodes()
-private static function buildCodes() : ConcurrentHashMap<String, Integer> {
-  var m = new ConcurrentHashMap<String, Integer>()
-  m.put("A", 1)   // puts are on the local variable, not on _codes
-  return m
-}
-function getCode(key : String) : Integer { return _codes.get(key) }
-
-// Static with remove() call somewhere in the class
-static var _tokenCache : ConcurrentHashMap<String, Token>
-function invalidate(key : String) { _tokenCache.remove(key) }
-
-// Static with clear() - e.g. in a reset/shutdown method
-static var _stateMap : ConcurrentHashMap<String, Object>
-static function reset() { _stateMap.clear() }
-
-// Static with removeIf() - TTL-style purge
-static var _ttlMap : ConcurrentHashMap<String, Long>
-static function purge() { _ttlMap.removeIf(\e -> isExpired(e.Value)) }
+// Compliant
+var _localCache : ConcurrentHashMap<String, Object>      // not static
+static var _codes : ConcurrentHashMap<String, Integer> = buildCodes()  // never written to
+static var _tokens : ConcurrentHashMap<String, Token>    // evicted below
+function invalidate(key : String) { _tokens.remove(key) }
 ```
 
 </details>
@@ -1051,71 +1135,47 @@ static var CACHE : HashMap<String, String> = new HashMap<String, String>()      
 static var INDEX : LinkedHashMap<String, Integer> = new LinkedHashMap<String, Integer>()  // static-hashmap
 ```
 
+A field declared as the `Map` interface is reported too when its initializer is
+`new HashMap(...)` or `new LinkedHashMap(...)`: the usual way to write it is
+`static var REGISTRY : Map<String, String> = new HashMap<String, String>()`. Only an explicit
+`new` is followed; a factory call, a later assignment in a static block and a Gosu map literal
+(`= { "a" -> "b" }`, the way a constant lookup table is written) are not.
+
 ### Not flagged
 ```gosu
 static var CACHE : ConcurrentHashMap<String, String> = new ConcurrentHashMap<String, String>()
+static var LOOKUP : Map<String, String> = new ConcurrentHashMap<String, String>()
 var localCache : HashMap<String, String> = new HashMap<String, String>()  // instance field - not shared across threads
 ```
 
-Type resolution is `TypeResolution.HELPFUL`: the match is by exact resolved FQN
-(or subtype) only - when the declared type does not resolve, the rule stays silent rather
-than guessing from the simple name.
+The rule stays silent when the declared type does not resolve.
 
 </details>
 <details>
 <summary>static-map-forbidden-type examples</summary>
 
-Flags `static` Map fields whose type parameters (key or value) match
-configured forbidden types. This rule is intended to catch resource-leak patterns:
-storing request-scoped objects (e.g., entities with open database connections,
-HTTP sessions) in static Maps that outlive the request.
+Flags `static` Map fields whose key or value type matches a configured forbidden type. A
+static Map outlives the request, so request-scoped objects (entities, sessions, connections) held
+in it leak. Local and instance maps are not flagged.
 
-Static Maps outlive the HTTP request lifecycle, so holding references to
-request-scoped objects (entities, sessions, active database connections) can
-cause resource leaks. Local maps within functions are fine - they are destroyed
-when the function exits. Instance (non-static) maps are not flagged by this rule.
-
-Type matching is substring-based by default (uses `contains()`), so it handles:
-
-  - Exact type names: `forbiddenTypes=com.example.IEntity`
-  - Package prefixes: `forbiddenTypes=com.example.entity` (matches all types in that package and sub-packages)
-  - Simple name patterns: `forbiddenTypes=Entity` (matches UserEntity, BaseEntity, etc.)
-
-Default limitation: by default, type matching is by name only, not by
-type hierarchy. A subtype or interface-implementor whose own name doesn't match a configured
-pattern is not flagged - `UserEntity extends BaseEntity` stored as a Map value evades
-a ban on `BaseEntity` if "UserEntity" itself was never added to the config.
-
-### Hierarchy-aware matching (opt-in)
-
-Set `checkHierarchy=true` to additionally flag a Map key/value type that IS a
-configured type or a subtype/implementor of one, in addition to the existing substring match -
-no need to enumerate every concrete subtype in the config:
-`--rule-config static-map-forbidden-type:forbiddenTypes=com.example.BaseEntity,checkHierarchy=true`
-
-Disabled by default: This rule has no default forbidden types.
-It only fires when explicitly configured via `--rule-config`.
-
-### Configuration
+No forbidden types by default: the rule fires only when configured:
 `--rule-config static-map-forbidden-type:forbiddenTypes=IEntity,HttpSession,com.example.entity`
 
-### Flagged
-```gosu
-static var cache : HashMap<String, IEntity> = new HashMap<String, IEntity>()        // value type 'IEntity' is forbidden
-static var index : ConcurrentHashMap<IEntity, String> = new ConcurrentHashMap<IEntity, String>()  // key type 'IEntity' is forbidden
-static var sessions : Map<String, HttpSession> = new HashMap<String, HttpSession>()  // value type matches 'HttpSession'
-```
+Matching is by substring of the type name, so an entry can be a full name, a package prefix or
+part of a simple name (`Entity` matches `UserEntity`). A subtype whose name does not
+match is missed unless you add `checkHierarchy=true`, which also flags subtypes and
+implementors of a configured full type name. A type that does not resolve is matched by its name as
+written.
 
-### Not flagged
 ```gosu
-static var cache : HashMap<String, String> = new HashMap<String, String>()  // no forbidden types
-var localMap : HashMap<String, IEntity> = new HashMap<String, IEntity>()  // not static - destroyed when function exits
-static var safe : ConcurrentHashMap<String, Integer> = new ConcurrentHashMap<String, Integer>()  // no forbidden types
-```
+// Noncompliant
+static var cache : HashMap<String, IEntity> = new HashMap<String, IEntity>()
+static var sessions : Map<String, HttpSession> = new HashMap<String, HttpSession>()
 
-Type resolution is `TypeResolution.HELPFUL`: when the type FQN is available
-the match is precise, otherwise it falls back to the simple name so the rule still
-fires under partial classpaths.
+// Compliant
+static var names : HashMap<String, String> = new HashMap<String, String>()
+var localMap : HashMap<String, IEntity> = new HashMap<String, IEntity>()  // not static
+```
 
 </details>
 <details>
@@ -1148,7 +1208,7 @@ new StringBuffer()           // no-arg constructor - fine
 <details>
 <summary>string-literal-arg examples</summary>
 
-Flags string literals and string constant fields passed to methods that also accept a
+Flags string literals and static string members ("constant fields") passed to methods that also accept a
 feature literal (`Item#FirstName`). When a method is overloaded to accept both a
 `String` and a feature-info type (`IPropertyInfo`, `IMethodInfo`, etc.),
 passing a plain string bypasses compile-time name validation. Use a feature literal instead
@@ -1165,6 +1225,10 @@ item.getDeclaredMethod(FieldNames.FIRST_NAME)
 item.getDeclaredMethod(Item#FirstName)
 ```
 
+Config: `extraFeatureTypes` (comma-separated type-name suffixes treated as feature
+types), `literalSeverity` (default `medium`) and `constantSeverity`
+(default `info`).
+
 </details>
 <details>
 <summary>too-many-args examples</summary>
@@ -1174,8 +1238,9 @@ Detects functions that declare more parameters than the configured limit.
 Functions with too many parameters are a code-smell: they typically indicate
 that the method is doing too much, or that a parameter object should be introduced.
 
-The default limit is 5. A custom limit can be supplied
-via the two-argument constructor.
+The default limit is 5; change it with the `maxArgs` config key.
+Constructors are checked only with `checkConstructors=true`. Abstract functions and
+interface method declarations are not checked.
 
 ### Not flagged (at default limit of 5)
 ```gosu
@@ -1242,10 +1307,11 @@ class A {
 | `empty-catch` | Flags catch blocks with no statements (swallowed exceptions). |
 | `empty-finally` | Flags finally blocks with no meaningful statements. |
 | `exception-message-check` | Flags code that inspects exception message text (e.getMessage().contains(...)) - use specific exception subclasses or error codes instead. |
+| `exception-not-thrown` | Flags 'new SomeException(...)' written as a statement without 'throw'. |
 | `exception-swallowed-in-finally` | Flags return or throw inside finally blocks that silently discard propagating exceptions. |
 | `print-stack-trace` | Flags Throwable.printStackTrace() calls; use a logging framework instead. |
 | `rethrow-catch` | Flags redundant 'catch'/'rethrow' patterns that should use 'throws' instead. |
-| `too-many-throws` | Flags functions with more than the configured number of declared exceptions (default: 3). |
+| `too-many-throws` | Flags functions whose body throws more than the configured number of distinct exception types (default: 3). |
 
 <details>
 <summary>catch-null-reference examples</summary>
@@ -1348,84 +1414,36 @@ because they contain a method call, but the exception is still effectively swall
 }
 ```
 
-### Detection
-
-A catch block is flagged when:
-
-  - It is not structurally empty (that is `empty-catch`'s responsibility).
-  - It contains at least one `log.debug()` or `log.trace()` call.
-  - It contains no production-meaningful statement: no throw, return,
-      assignment, or non-debug/trace method call. Variable declarations alone do not
-      count as meaningful (consistent with `empty-catch` semantics).
-
-Logger receivers are identified by the same strategy used in `UnguardedLogCallRule`:
-the resolved receiver type's name is split on camelCase and underscore boundaries, and one of
-those words must be "log", "logger" or "logging". So `org.slf4j.Logger` matches while
-`Dialog`, `ProductCatalog` and `Backlog` do not. Only when the type fails to
-resolve is the receiver expression's text tested the same way.
+An empty block is left to `empty-catch`. A `throw`, `return`, assignment or
+any other call makes the block meaningful; a variable declaration alone does not. A receiver counts
+as a logger when a word of its type name (or of the receiver's name, if the type does not resolve)
+is "log", "logger" or "logging", so a `Dialog` or `ProductCatalog` does not.
 
 </details>
 <details>
 <summary>empty-catch examples</summary>
 
-Detects empty `catch` blocks in Gosu source files.
+Flags `catch` blocks that do not handle the exception: empty ones, and ones holding only
+variable declarations (`var msg = e.getMessage()`). A throw, return, method call statement or
+assignment counts as handling.
 
-A catch block is considered empty (a violation) when it lacks meaningful error handling.
-This includes both syntactically empty blocks and blocks that contain only variable
-declarations with no action (no throw, return, method call, or assignment).
+**Configuration**; only comments inside the braces count:
 
-**Syntactically empty:** null, no-op, or statement list with no statements.
+  - `allowCommentedCatch=true` - a block holding only comments is not flagged.
+  - `allowedCommentPatterns=expected,intentional` - allow only comments containing one of
+      these substrings (case-insensitive); `allowCommentedCatch` is then ignored.
 
-**Semantically empty:** Contains only variable declarations, e.g.
-`var msg : String = e.Message`, which declare storage but don't actually handle or report
-the exception. The rule requires at least one meaningful action: a throw, return, method call
-statement, or assignment to existing state. A declaration does not count even when its
-initializer calls something: `var msg = e.getMessage()` is the classic swallowed
-exception and cannot be told apart from `var r = report(e)` without knowing which calls
-have side effects.
+A block with do-nothing declarations is always flagged. See `empty-control-body` for
+`if` and loop bodies.
 
-**Configuration:**
-
-  - `allowCommentedCatch=true` - treat any comment-only catch block as
-      intentionally suppressed (not flagged).
-  - `allowedCommentPatterns=expected,intentional` - suppress the violation only when
-      a comment in the catch block contains one of the listed substrings (case-insensitive,
-      comma-separated). When this option is set, `allowCommentedCatch` is ignored for
-      catches whose comments do not match any pattern.
-
-Comments are read from inside the catch body's braces only. A comment in the catch header
-(between the parentheses) does not excuse the block, and only a syntactically empty body can be
-excused: a catch that is empty merely because it holds do-nothing declarations is always
-flagged.
-
-See `empty-control-body` for the same check on `if`, `else` and loop bodies.
-### Flagged
 ```gosu
-try {
-  load()
-} catch (e : IOException) {
-}
+// Noncompliant
+try { load() } catch (e : IOException) { }
+try { load() } catch (e : IOException) { var msg = e.Message }
 
-try {
-  load()
-} catch (e : IOException) {
-  var msg = e.Message        // declaration only: still swallowed
-}
-```
-
-### Not flagged
-```gosu
-try {
-  load()
-} catch (e : IOException) {
-  LOG.warn("load failed", e)   // handled: logged
-}
-
-try {
-  load()
-} catch (e : IOException) {
-  throw new RuntimeException(e)
-}
+// Compliant
+try { load() } catch (e : IOException) { LOG.warn("load failed", e) }
+try { load() } catch (e : IOException) { throw new RuntimeException(e) }
 ```
 
 </details>
@@ -1481,7 +1499,8 @@ ask the throwing code to surface the condition through a typed API.
 
 Flagged string-inspection methods: `contains`, `startsWith`,
 `endsWith`, `indexOf`, `lastIndexOf`, `matches`,
-`equals`, `equalsIgnoreCase`.
+`equals`, `equalsIgnoreCase`, also after
+`toLowerCase`, `toUpperCase`, `trim` or `strip`.
 
 Flagged message accessors: `getMessage()`, `getLocalizedMessage()`,
 `toString()` (Java-style calls) and the equivalent Gosu property forms
@@ -1510,13 +1529,47 @@ catch (e : AppException) {
 
 </details>
 <details>
+<summary>exception-not-thrown examples</summary>
+
+Flags `new SomeException(...)` written as a statement without `throw`: the object
+is built and dropped, so the error path silently continues.
+
+```gosu
+// Noncompliant: the exception is created and discarded
+function check(x : int) {
+  if (x < 0) {
+    new IllegalArgumentException("negative")
+  }
+}
+
+// Compliant
+function check(x : int) {
+  if (x < 0) {
+    throw new IllegalArgumentException("negative")
+  }
+}
+```
+
+Not flagged: `throw new X()`, `return new X()`, `var e = new X()`,
+`new X().initCause(c)` and any other call chained on the construction, a construction used
+as an argument, an expression-bodied lambda that returns the exception, a class that is not a
+`Throwable`, and an exception whose class does not resolve on the classpath.
+
+A custom exception whose constructor deliberately logs or registers itself makes a bare
+`new` meaningful; such a statement is reported anyway, so suppress it with
+`@SuppressWarnings("gslint:exception-not-thrown")`.
+
+</details>
+<details>
 <summary>exception-swallowed-in-finally examples</summary>
 
 Flags `return` or `throw` statements inside `finally` blocks.
 
 A `return` or `throw` in a `finally` block silently discards
 any exception propagating from the `try` or `catch` block. The original
-failure disappears with no trace, making bugs extremely hard to diagnose.
+failure disappears with no trace, making bugs extremely hard to diagnose. A `throw`
+caught by a nested `try`/`catch` inside the `finally`, and statements inside
+lambdas, are not flagged.
 
 ```gosu
 // BAD - the IOException from the try block is silently discarded
@@ -1535,7 +1588,8 @@ function readFile(path : String) : String {
 
 Flags calls to `Throwable.printStackTrace()`, which writes the stack trace
 directly to `System.err` and bypasses any configured logging framework. The
-receiver must resolve to `java.lang.Throwable` (or a subtype) - a domain type
+receiver must resolve to `java.lang.Throwable` (or a subtype), or be the parameter of a
+`catch` whose exception type does not resolve - a domain type
 that happens to define its own `printStackTrace()` method is not flagged.
 
 In production code, stack traces should be passed to a logger so that they
@@ -1572,6 +1626,9 @@ try {
   throw ex          // VIOLATION - pure rethrow, no value added
 }
 ```
+
+Only the last `catch` of a `try` is checked: an earlier pure rethrow keeps a
+later clause from handling that type.
 
 Catch blocks that wrap the exception before rethrowing are not flagged:
 
@@ -1636,9 +1693,9 @@ return items*.transform()          // OK - result is returned
 ```
 
 Void expansion calls are out of scope here - they are handled by
-`ExpansionVoidCallRule` (`expansion-void-call`).
+the `expansion-void-call` rule.
 
-Calls whose target method cannot be resolved (unresolved/ErrorType receivers)
+Calls whose target method cannot be resolved (for example on an unknown receiver type)
 are skipped conservatively to avoid false positives.
 
 </details>
@@ -1657,7 +1714,7 @@ and the side-effect intent is clearer as an explicit loop:
 for (item in items) { item.process() }   // OK
 ```
 
-Calls whose target method cannot be resolved (unresolved/ErrorType receivers)
+Calls whose target method cannot be resolved (for example on an unknown receiver type)
 are skipped conservatively to avoid false positives.
 
 </details>
@@ -1672,9 +1729,10 @@ are skipped conservatively to avoid false positives.
 | `duplicate-branch-code` | Flags if/else branches with identical or near-identical code blocks. |
 | `duplicate-condition` | Flags if/else-if chains where the same condition appears more than once. |
 | `empty-control-body` | Flags if/else/while/do/for bodies with no statements (including a stray ';'). |
-| `logical-and-style` | Flags inconsistent spacing or style around logical AND ('&&') operators. |
-| `logical-or-style` | Flags inconsistent spacing or style around logical OR ('\|\|') operators. |
-| `missing-braces` | Flags 'if'/'for'/'while' bodies not wrapped in braces (can cause statement-merging bugs). |
+| `logical-and-style` | Flags every use of '&&'; Gosu's idiom is 'and'. |
+| `logical-or-style` | Flags every use of '\|\|'; Gosu's idiom is 'or'. |
+| `loop-runs-once` | Flags a loop whose body always ends in return, break or throw on its first pass. |
+| `missing-braces` | Flags 'if'/'else' bodies not wrapped in braces (can cause statement-merging bugs). |
 | `prefer-safe-navigation` | Flags null-guard chains that can be simplified using Gosu's '?.' safe-navigation operator. |
 | `redundant-condition` | Flags 'if' conditions that always evaluate the same way, or boolean comparisons that can be simplified. |
 | `single-case-switch` | Flags switch statements with only one case clause - replace with an if statement. |
@@ -1828,6 +1886,13 @@ if (isReady) {
 }
 ```
 
+Variable names are ignored when comparing. Branches that differ only in string or numeric
+constants are reported as such, not as identical, and not at all with `exactOnly`.
+
+ Config: `minTokens` (default 24; shorter
+branches are skipped), `similarityThreshold` (default 0.85) and `exactOnly`
+(default `false`).
+
 </details>
 <details>
 <summary>duplicate-condition examples</summary>
@@ -1855,9 +1920,23 @@ else if (param == 3)
   moveWindow()
 ```
 
+A repeated condition is only called unreachable when it provably reads the same values the
+second time: every operand is a literal, a local, a parameter or a plain field of the class.
+A condition with a method call (getter-style calls included), a property read or a member
+access on another object, or a local that a lambda assigns, can give a different answer on the
+second evaluation (`it.next() == 1` twice), so it is not reported. A field operand also
+needs every earlier condition of the chain to be free of calls, since a call could change it.
+A comparison or arithmetic operator (such as `==`) also needs both operands to be built-in
+values (a primitive, boxed number, String, enum or literal): on any other object it runs the
+object's own `equals` or `compareTo`, which could give a different answer the second
+time, so a repeated `a == b` over domain objects, or over a type that did not resolve, is not reported.
+
 Condition equality is determined by comparing the string representation returned by
 `Object.toString()` on the condition expression (after normalizing whitespace).  This is sufficient for
-the common cases of literal comparisons, boolean variables, and simple method calls.
+the common cases of literal comparisons and boolean variables.
+
+The rule also reports an operand that appears in two compound (`and`/`or`)
+conditions of one chain, such as `a` in `if (a and b) ... else if (a and c)`.
 
 A duplicate `else if` branch is also structurally unreachable - JaCoCo will always
 report it as a missed branch (0% branch coverage).
@@ -1867,10 +1946,7 @@ report it as a missed branch (0% branch coverage).
 <summary>empty-control-body examples</summary>
 
 Flags an `if`, `else`, `while`, `do-while` or `for` whose body has no
-statements. The most valuable catch is the stray semicolon: `if (x);` is a complete
-statement, so the code after it always runs.
-
-This is the control-flow counterpart of `empty-catch` and takes the same comment options.
+statements, including the stray semicolon in `if (x);`.
 
 ```gosu
 // Noncompliant
@@ -1885,36 +1961,60 @@ for (item in items) { }
 if (isReady) { doWork() }
 while (queue.poll() != null) { } // drains the queue: the condition does the work
 if (isReady) {
-  // intentionally empty - see ticket 1234    (only with allowCommentedBody=true)
+  // intentionally empty - vaccine reminders come later    (only with allowCommentedBody=true)
 }
 ```
 
-**Loop exemption.** A braced empty `while`, `do-while` or `for` is left alone when its
-condition (or the `for` iterable) calls something, because the loop is then doing its work
-in the condition: `while (queue.poll() != null) { }`. This is a deliberate heuristic, not a
-proof that the call runs: a call in one branch of `flag && poll()` still counts, and a
-property read does not count even though a getter can run code. A call that only appears inside a
-lambda the condition builds but never invokes does not count either. A proven bare semicolon is
-never exempt, so `while (poll());` is still flagged.
+A braced empty loop is left alone when its condition or iterable calls something
+(`while (queue.poll() != null) { }`); a property read does not count. A bare `;` body is
+always flagged.
 
-**Configuration** (same meaning as for `empty-catch`):
+**Configuration** (as for `empty-catch`); only comments inside the braces count:
 
-  - `allowCommentedBody=true` - a body whose braces hold only comments is not flagged.
-      Default `false`.
-  - `allowedCommentPatterns=intentional,expected` - suppress only when a comment inside the
-      braces contains one of the listed substrings (case-insensitive, comma-separated). When set,
-      `allowCommentedBody` is ignored for comments that match no pattern.
+  - `allowCommentedBody=true` - a body holding only comments is not flagged. Default
+      `false`.
+  - `allowedCommentPatterns=intentional,expected` - allow only comments containing one of
+      these substrings (case-insensitive); `allowCommentedBody` is then ignored.
 
-Only a comment inside the braces counts. A comment before the opening brace, in the header, or after
-the closing brace does not, and a bare `;` body can never be excused.
+**Not flagged:** empty functions, constructors, lambdas, `switch` cases, `try` and
+`using`, and a body holding only a variable declaration.
 
-**Not flagged:** empty function or constructor bodies (stubs, overrides), empty lambdas,
-empty `switch` cases (deliberate fall-through), and empty `try` / `using`.
-A body that holds only a variable declaration is not empty either.
+</details>
+<details>
+<summary>loop-runs-once examples</summary>
 
-**Overlaps.** `missing-braces` also reports `if (c);` (no braces), and
-`while-literal-condition` also reports `while (true) { }`; the findings differ, so
-both are kept. `do { } while (true)` is reported only here.
+Flags a loop whose body always ends in `return`, `break` or `throw` on its
+first pass, so it can never run a second time.
+
+```gosu
+// Noncompliant: the loop body always returns on the first element
+for (x in items) {
+  return x
+}
+
+// Noncompliant: the while body always breaks
+while (true) {
+  work()
+  break
+}
+
+// Compliant: the return is conditional, so the loop can continue
+for (x in items) {
+  if (x > 1) {
+    return x
+  }
+}
+```
+
+Either the loop should be an `if`, or the condition that lets it continue is missing.
+`for (x in c) { return x }` is also the "first element" idiom; use `first()` or
+`firstWhere(...)` for it.
+
+Not flagged: a loop with any `continue` aimed at it, an exit that is conditional (an
+`if` without an `else`, a `catch` that falls through, a `switch` without
+a `default`), a `break` that only ends an inner `switch`, a `return`
+inside a lambda, an inner loop that may run zero times, `do { ... } while (false)` (a
+deliberate run-once idiom), and an empty body.
 
 </details>
 <details>
@@ -1934,7 +2034,7 @@ if (condition)
 
 Both `if` bodies and `else` bodies are checked. `else if`
 chains are handled naturally - each `if` in the chain is checked
-independently by the AST collector.
+independently.
 
 Configuration (both keys are optional; the defaults flag every brace-free body):
 
@@ -1967,105 +2067,62 @@ if (user == null)
 <details>
 <summary>prefer-safe-navigation examples</summary>
 
-Detects null-guard chains in `&&` conditions where a variable is null-checked
-and then used via member access in the same chain. Such patterns can be rewritten
-using Gosu's `?.` safe-navigation operator.
+Flags `&&` chains that null-check a variable and then use it, where Gosu's `?.`
+operator does the same.
 
-### Flagged example
 ```gosu
+// Noncompliant
 if (product != null && product.getPrice() != null && product.getPrice().Amount > 0)
-```
 
-### Preferred rewrite
-```gosu
+// Compliant
 if (product?.Price?.Amount > 0)
-```
 
-### Only flagged when the rewrite is equivalent
-
-The original chain is `false` when the variable is null. After the rewrite the leaf
-sees a null instead, so the suggestion is only made for leaves that turn null into
-`false`: a bare boolean call (`foo.isActive()`), a relational compare
-(`foo.Count > 0`), `foo.x != null`, and `foo.x ==` a literal or primitive
-value (for example `foo.Name == "x"`, `foo.isActive() == false`,
-`foo.Count == 0`). Leaves such as `not foo.isNull()` or `foo.Name != "x"` are NOT flagged, because
-the `?.` form evaluates to `true` for a null `foo`.
-
-```gosu
-// Noncompliant (rewrite to foo?.Count > 0 keeps the same result)
-if (foo != null && foo.Count > 0)
-
-// Compliant (the ?.-rewrite would flip the result when foo is null)
+// Compliant - the ?. rewrite would be true when foo is null
 if (foo != null && not foo.isNull())
 if (foo != null && foo.Name != "x")
+if (foo != null && foo.length() < 5)
 ```
+
+Only equivalent rewrites are suggested: a boolean call (`foo.isActive()`),
+`foo.x != null`, and, for a non-primitive member, a relational compare or `==` with a
+literal or primitive value. `foo.x == other` is not flagged when `other` could be null.
+A relational or `==` compare on a primitive member is never flagged, because `?.` turns
+it into `0` or `false`, not null.
+
+Also not flagged: a bare property of the same class (`Value != null && Value.length() > 0`,
+where each read runs the getter), and a chain where something that can run code sits between the
+check and the use, such as `pet != null && recordAttempt() && pet.Name == "x"`.
 
 </details>
 <details>
 <summary>redundant-condition examples</summary>
 
-Flags `if` conditions that are provably redundant: conditions that always evaluate to the
-same value, or comparisons that can be simplified without changing behavior.
+Flags `if` conditions that always have the same value, or boolean comparisons that can be
+simplified.
 
-### Flagged - constant condition
 ```gosu
-if (true) {           // VIOLATION: always true
-  doWork()
-}
+// Noncompliant
+if (true) { doWork() }
+if (1 == 1) { doWork() }
+if (count == count) { doWork() }   // count is an int
+if (flag == true) { doWork() }     // use: if (flag)
+if (flag != false) { doWork() }    // flag : boolean
 
-if (1 == 1) {          // VIOLATION: compile-time constant, always true
-  doWork()
-}
-```
-
-A condition that is only a named constant (`if (DEBUG)`, `if (!Config.DEBUG)`)
-is NOT flagged by default, since that is the usual feature-flag pattern.
-
-### Flagged - comparing a variable to itself
-```gosu
-function check(count : int) {
-  if (count == count) {   // VIOLATION: always true for a non-floating primitive
-    doWork()
-  }
-}
-```
-
-### Flagged - redundant boolean-literal comparison
-```gosu
-if (flag == true) {    // VIOLATION: simplify to 'if (flag)'
-  doWork()
-}
-
-if (flag != false) {   // VIOLATION (flag : boolean): simplify to 'if (flag)'
-  doWork()
-}
-```
-
-For a boxed `Boolean`, `flag != false` and `flag == false` are NOT flagged:
-a null Boolean counts as false in `if (flag)` but not in `flag != false`, so the
-"simplified" form would handle null differently. `flag == true` and
-`flag != true` are still flagged, because their rewrites treat null the same way.
-
-### Not flagged - ordinary conditions, and floating-point self-comparison
-```gosu
+// Compliant
 if (count > 0) { doWork() }
-
-function check(ratio : double) {
-  // NOT flagged: NaN != NaN, so 'ratio == ratio' is not provably always true
-  if (ratio == ratio) { doWork() }
-}
+if (ratio == ratio) { doWork() }   // double: false for NaN
+if (DEBUG) { doWork() }            // named constant (feature flag)
 ```
 
-The negation-producing half of sub-check 3 (`flag == false` / `flag != true`,
-which simplify to `!flag`) can be opted out of via `configure(Map)` with key
-`"allowExplicitFalseComparison"`, or via the CLI flag
-`--rule-config redundant-condition:allowExplicitFalseComparison=true` - for teams that
-deliberately prefer the spelled-out comparison so a leading `!` isn't missed at a glance.
-The non-negating half (`flag == true` / `flag != false`, which simplify to just
-`flag`) is always flagged regardless of this setting.
+For a boxed `Boolean`, `flag != false` and `flag == false` are not flagged,
+because the simpler form treats null differently.
 
-Named-constant conditions (`if (DEBUG)`) can be flagged again with
-`--rule-config redundant-condition:flagNamedConstants=true`.
+Configuration:
+
+  - `--rule-config redundant-condition:allowExplicitFalseComparison=true` - allow
+      `flag == false` and `flag != true`
+  - `--rule-config redundant-condition:flagNamedConstants=true` - also flag
+      `if (DEBUG)`
 
 </details>
 <details>
@@ -2120,7 +2177,8 @@ A case is fine when its last statement always ends it: `break`, `return`,
 `throw`, `continue`, or an `if`/`else` where every branch does one of
 those. A `break` that only happens sometimes (inside an `if` with no `else`)
 does not count. Several labels sharing one body (`case 1: case 2: ...`) are not
-fall-through, and the last case in the switch is never flagged.
+fall-through. The final clause of the switch is never flagged; a last `case` that runs on
+into `default` is.
 
 Mirrors the Gosu compiler warning `MSG_NONTERMINAL_CASE_CLAUSE`, which is normally
 only visible in an IDE.
@@ -2165,14 +2223,12 @@ Convention and readability - readers expect to scan cases top-to-bottom
 and find the fallback at the end. A default buried in the middle is easy
 to miss and confuses fall-through semantics.
 
-### Detection strategy
+### Configuration
 
-  - **Missing default:** `ISwitchStatement.getDefaultStatements() == null`
-  - **Default not last:** The Gosu parser absorbs any case clauses that
-      follow a `default:` label into `getDefaultStatements()` as
-      `INoOpStatement`s. This rule detects those absorbed clauses by
-      checking whether any `INoOpStatement` in the default block
-      corresponds to a source line matching `case :`.
+  - `allowCoveredEnumSwitch` (boolean, default `false`) - when `true`, a switch
+      over an enum that names every constant is not reported for the missing `default`; a
+      switch that misses a constant still is, and `switch-exhaustiveness-check` reports it
+      too.
 
 ### Flagged
 ```gosu
@@ -2186,7 +2242,7 @@ switch (status) {
     break
 }
 
-// default is not the last clause
+// default is not the last clause (Gosu also rejects this when compiling)
 switch (status) {
   case "NEW":
     start()
@@ -2228,7 +2284,7 @@ as a bug report once someone hits it at runtime. Requiring either full coverage 
 
 A switch that already has a `default` clause is out of scope for this rule - handling
 unmatched values explicitly is exactly what `default` is for, and duplicating that check
-here would just repeat `SwitchDefaultRule`'s job.
+here would just repeat the `switch-default` rule's job.
 
 ```gosu
 enum Status { ACTIVE, PAUSED, CLOSED }
@@ -2265,14 +2321,14 @@ switch (status) {
 <summary>too-many-comparisons examples</summary>
 
 Flags boolean-producing expressions with too many comparison operators
-(`==`, `!=`, ``, `>=`).
+(`==`, `!=`, `<`, `<=`, `>`, `>=`).
 
 Sibling to `complex-boolean`, which counts logical combinators
 (`and`/`or`). This rule counts the comparisons themselves -
 i.e. how many distinct equality/relational tests a single condition
 performs. When a condition tests the same variable against N different
 values, that's a "switch-disguised-as-if" smell better expressed as
-`in { ... }`, a `switch`, or a lookup table.
+a collection's `contains()`, a `switch`, or a lookup table.
 
 Each comparison contributes 1 to the count regardless of how the
 sub-results are combined. 3 is the default
@@ -2293,8 +2349,12 @@ assignment statements.
 if (code == 200 or code == 201 or code == 204 or code == 304) { ... }
 
 // Compliant
-if (code in { 200, 201, 204, 304 }) { ... }
+if ({200, 201, 204, 304}.contains(code)) { ... }
 ```
+
+Configuration: `maxComparisons` (default 3) and `ignoreNullChecks` (boolean, default
+`false`). With `ignoreNullChecks=true` a comparison against `null` is not counted, and
+the count in the message and in the metric leaves it out too.
 
 </details>
 <details>
@@ -2341,7 +2401,7 @@ while (!queue.empty()) { // OK: computed condition
 |-------|---------|
 | `bigdecimal-constant` | Flags new BigDecimal(0/1/10) and suggests BigDecimal.ZERO/ONE/TEN constants instead. |
 | `bitshift` | Flags bitshift operators ('<<', '>>', '>>>') that are usually mistakes in business logic. |
-| `bitwise-operator` | Flags bitwise operators ('\|', '&', '~') that may be confused with logical operators. |
+| `bitwise-operator` | Flags bitwise operators ('&', '\|', '^') that may be confused with logical operators. |
 | `concurrenthashmap-contains` | Flags unsafe use of '.contains()' instead of '.containsKey()' on ConcurrentHashMaps. |
 | `consecutive-log-calls` | Flags runs of 2+ consecutive same-level log calls on the same logger that should be merged into one. |
 | `date-time-format` | Flags incorrect date/time format patterns (e.g., 'mm' instead of 'MM' for months). |
@@ -2350,6 +2410,7 @@ while (!queue.empty()) { // OK: computed condition
 | `deprecated-usage` | Flags calls to or reads of @Deprecated methods or fields, or construction of @Deprecated classes. |
 | `duplicate-null-check` | Flags redundant null checks on the same variable in the same code path. |
 | `dynamic-receiver` | Flags method calls, property accesses, and declarations whose type is dynamic.Dynamic - they bypass type-based lint and taint analysis. *(disabled by default - activate with `--enable-rules dynamic-receiver`)* |
+| `enhancement-chain-simplify` | Suggests firstWhere, countWhere or hasMatch for where(...).first(), where(...).Count and where(...).HasElements. *(disabled by default - activate with `--enable-rules enhancement-chain-simplify`)* |
 | `equals-hashcode-contract` | Flags classes that override equals() without hashCode() (or vice versa), or overload equals with a non-Object parameter. |
 | `equals-self-comparison` | Flags this == o inside equals(Object): in Gosu == calls equals(), so any other object recurses until the stack overflows. |
 | `exception-as-string` | Flags explicit 'e as String' casts on Throwable subtypes - use getMessage() or pass the exception to the logger directly. |
@@ -2380,6 +2441,7 @@ while (!queue.empty()) { // OK: computed condition
 | `jackson-default-typing` | Flags ObjectMapper.enableDefaultTyping() and activateDefaultTyping() calls that allow gadget-chain deserialization attacks. |
 | `java-final-override` | Flags Gosu overrides of final Java methods. |
 | `java-style-cast` | Flags a Java-style cast like (String) o; in Gosu the cast is 'o as String'. |
+| `jdk-clock-read` | Flags 'new Date()', Calendar.getInstance(), java.time now(), JVM-backed Clock factories and System.currentTimeMillis() passed into a date, so JDK date construction is visible. Disabled by default. *(disabled by default - activate with `--enable-rules jdk-clock-read`)* |
 | `lock-not-in-finally` | Flags lock() calls in a try body whose finally block is missing or lacks a matching unlock(); deadlock risk. |
 | `log-entry-exit` | Flags trace/debug entry and exit log calls at function boundaries. |
 | `malformed-string-interpolation` | Flags string interpolation with mismatched or incorrect syntax. |
@@ -2396,18 +2458,18 @@ while (!queue.empty()) { // OK: computed condition
 | `reflection-use` | Flags Java java.lang.reflect.* calls and Gosu TypeSystem.* calls that bypass compile-time type safety. |
 | `regex-bad-pattern` | Flags regex patterns with ReDoS risk, invalid character ranges, or trivially broad wildcards. |
 | `regex-compile-in-loop` | Flags Pattern.compile() and implicit regex compilation (matches/replaceAll/replaceFirst) inside loops. |
+| `self-argument-call` | Flags a call that passes its own receiver as the argument, such as x.equals(x) or list.addAll(list). |
 | `static-member-via-instance` | Flags a static property or field accessed through an object instead of its type. Disabled by default. *(disabled by default - activate with `--enable-rules static-member-via-instance`)* |
-| `synchronized-method` | Flags 'synchronized' method modifiers; prefer explicit lock objects. |
-| `synchronized-override` | Flags Gosu overrides that silently drop synchronization from a Java synchronized method. |
 | `system-exit` | Flags 'System.exit()', 'Runtime.exit()' and 'Runtime.halt()' calls (usually a mistake in library code). |
 | `system-property-env-scope` | Flags System.getProperty/getenv calls outside configured packages or classes. *(disabled by default - activate with `--enable-rules system-property-env-scope`)* |
 | `thread-primitives` | Flags direct use of Thread, Runnable, ExecutorService and related threading primitives. Disabled by default: legitimate in framework code; enable for application-layer modules only. *(disabled by default - activate with `--enable-rules thread-primitives`)* |
 | `thread-sleep` | Flags 'Thread.sleep()' and 'TimeUnit.sleep()' calls (usually a mistake; use events or futures instead). |
 | `tomap-no-merge` | Flags 'toMap()' without a merge function on non-unique keys (throws exception at runtime). |
 | `tostring-misuse` | Flags incorrect use of '.toString()' on arrays, streams, and optional objects. |
+| `typeof-equality` | Flags 'typeof x == Foo', an exact-type test where 'x typeis Foo' (which also accepts subtypes) is usually meant. *(disabled by default - activate with `--enable-rules typeof-equality`)* |
 | `unguarded-log-call` | Flags log.debug() and log.trace() calls not wrapped in isDebugEnabled()/isTraceEnabled() guards. |
 | `unsafe-static-formatter` | Flags static SimpleDateFormat/DateFormat fields; these are thread-unsafe and should be instance-level or use java.time.format.DateTimeFormatter. *(disabled by default - activate with `--enable-rules unsafe-static-formatter`)* |
-| `xxe-unsafe-factory` | Flags DocumentBuilderFactory.newInstance() not followed by setFeature(FEATURE_SECURE_PROCESSING, true) - XML parsers are XXE-vulnerable by default. |
+| `xxe-unsafe-factory` | Flags DocumentBuilderFactory, SAXParserFactory, XMLInputFactory, TransformerFactory and SchemaFactory instances that are not hardened against XXE - they resolve external entities by default. |
 | `zip-slip` | Flags ZipEntry.getName() used as a file path without canonicalization, enabling directory traversal via crafted ZIP archives. |
 
 <details>
@@ -2541,12 +2603,17 @@ Detects common Java date/time format pattern mistakes in SimpleDateFormat and Da
 
 Flags patterns that contain case-sensitive pattern letters used incorrectly:
 
-  - **mm vs MM**: `mm` is minutes, `MM` is months
+  - **mm vs MM**: `mm` is minutes, `MM` is months; reported in a pattern with no hour
+      letter, or when `mm` stands between year and day letters (`yyyy-mm-dd HH:mm`)
   - **hh vs HH**: `hh` is 12-hour, `HH` is 24-hour format
-  - **ss vs SS**: `ss` is seconds, `SS` is milliseconds
   - **YYYY vs yyyy**: `YYYY` is week-based year, `yyyy` is calendar year
-  - **D vs dd**: `D` is day of year (1-366), `dd` is day of month (1-31)
-  - **Single d**: `d` is unpadded (1-31), `dd` is zero-padded (01-31)
+  - **D vs dd**: `D` is day of year (1-366), `dd` is day of month (1-31); only
+      reported in a pattern that also has a month letter, so the ordinal date
+      `yyyy-DDD` is left alone
+
+Quoted text (`'at'`, `'HH'`) is never a pattern letter: it neither triggers a finding
+nor excuses one. `YYYY` next to a week-of-year letter (`YYYY-'W'ww`) is the correct
+ISO week-date pairing and is not reported.
 
 ### Flagged
 ```gosu
@@ -2607,7 +2674,9 @@ var reader = new InputStreamReader(stream, StandardCharsets.UTF_8)
 <details>
 <summary>deprecated-override examples</summary>
 
-Flags Gosu methods that override a `@Deprecated` Java method.
+Flags Gosu methods and property accessors that override a `@Deprecated` Java method, whether
+the Java class is the direct superclass or further up. Methods of implemented interfaces are not
+checked.
 
 Overriding a deprecated method couples the Gosu class to a legacy Java API at the
 inheritance level - a stronger coupling than simply calling the method. Consider whether
@@ -2620,14 +2689,14 @@ is a different concern). Set `checkGosuDeprecated=true` via `--rule-config` to a
 flag overrides of Gosu-declared `@Deprecated` methods.
 
 ```gosu
-// Noncompliant - Thread.stop() is deprecated
-class MyThread extends Thread {
-  override function stop() { }
+// Noncompliant - Component.show() is deprecated
+class PetPanel extends java.awt.Component {
+  override function show() { }
 }
 
-// Compliant - run() is not deprecated
-class MyThread extends Thread {
-  override function run() { print("hello") }
+// Compliant - paint() is not deprecated
+class PetPanel extends java.awt.Component {
+  override function paint(g : java.awt.Graphics) { }
 }
 ```
 
@@ -2637,9 +2706,11 @@ class MyThread extends Thread {
 
 Flags calls to or reads of a `@Deprecated` method or field, on any receiver - including
 one declared on an interface rather than a class - as well as constructing an instance of a
-`@Deprecated` class.
+`@Deprecated` class. A property read counts as a use of its getter (`date.Year`), and
+inherited members used without a receiver are included. Property writes,
+including `+=`, are not checked.
 
-`DeprecatedOverrideRule` only catches overriding a deprecated method; this rule
+`deprecated-override` only catches overriding a deprecated method; this rule
 catches the more common case of simply using one, e.g. `someList.method()` where
 `method` is declared `@Deprecated` on the `List` interface itself, not just
 on a concrete implementation.
@@ -2680,7 +2751,9 @@ copy-paste error (the developer meant to check a different variable) or dead cod
 
 A `== null` and a `!= null` check on the same variable are treated as
 different operators and are not flagged - that pattern is a valid guard-then-assert idiom.
-A null check that follows a reassignment of the variable is also not flagged.
+A null check that follows a reassignment of the variable is also not flagged. Only locals and
+parameters are tracked; fields are not, because a call in between can change them (the inner
+check of double-checked locking is deliberate).
 
 ```gosu
 // Noncompliant - item is checked twice without reassignment
@@ -2704,6 +2777,10 @@ function process(item : MyItem) {
 }
 ```
 
+Not reported: checks in different arms of one `if`/`else`, variables that a lambda
+assigns, and a guard repeated in `and`/`or`
+conditions of one `if`/`else if` chain.
+
 </details>
 <details>
 <summary>dynamic-receiver examples</summary>
@@ -2713,8 +2790,9 @@ to `dynamic.Dynamic`. In security-sensitive codebases, dynamic receivers can
 silently bypass type-based lint rules (taint analysis, forbidden-class checks) because
 the receiver's real class is erased to Gosu's dynamic-type singleton.
 
-Five locations are flagged independently:
+Six locations are flagged independently:
 
+  - Function and constructor parameters declared as `dynamic.Dynamic`
   - Class-level fields declared as `dynamic.Dynamic`
   - Local variables (including those inside constructor bodies) declared as `dynamic.Dynamic`
   - Method calls whose receiver resolves to `dynamic.Dynamic`
@@ -2735,7 +2813,7 @@ var result : String = obj.exec(cmd)
 var proc : Runtime = Runtime.getRuntime()
 proc.exec(cmd)
 
-// Compliant - Object is an intentional widening, not a lost type guarantee
+// Not an unsafe assignment: Object is an intentional widening (the exec call is still reported)
 var anyResult : Object = obj.exec(cmd)
 ```
 
@@ -2743,30 +2821,57 @@ Token: `dynamic-receiver` (off by default; opt-in via `--rules dynamic-receiver`
 
 </details>
 <details>
+<summary>enhancement-chain-simplify examples</summary>
+
+Suggests the single Gosu enhancement call for a two-call chain.
+
+```gosu
+// Noncompliant
+var first = items.where(\ i -> i.Active).first()
+var n = items.where(\ i -> i.Active).Count
+var any = items.where(\ i -> i.Active).HasElements
+
+// Compliant
+var first = items.firstWhere(\ i -> i.Active)
+var n = items.countWhere(\ i -> i.Active)
+var any = items.hasMatch(\ i -> i.Active)
+```
+
+The single call states the intent and stops at the first match instead of building a
+filtered result. Each pair was compared at runtime and gives the same result for empty
+collections, null elements and a null receiver, with one deliberate difference: `where`
+runs the condition on every element, while `firstWhere` and `hasMatch` stop at the
+first match. A condition that throws for a later element, or has side effects, therefore behaves
+differently: for a list holding `"match"` and `null`, the condition
+`s.length() > 0` makes the chain throw while `firstWhere` returns `"match"`.
+`countWhere` visits every element like `where` does, so `Count` has no such
+difference.
+
+This rule is off by default. Turn it on with `--enable-rules enhancement-chain-simplify`.
+
+Both calls must resolve to the Gosu enhancement (list, collection, iterable or array). Not
+flagged: a chain broken by a variable (`var w = xs.where(c); w.first()`), extra arguments
+(`first(n)`), a longer chain (`where(c).map(f).first()`), a null-safe call
+(`?.`), a type that declares its own `where` or `first`, a type whose
+`firstWhere`, `countWhere` or `hasMatch` is not the Gosu enhancement (the
+suggestion would call different code), and a receiver whose type does not resolve. `orderBy(k).first()` is deliberately not suggested as
+`minBy(k)`: with a null element or key the chain throws and `minBy` does not.
+
+</details>
+<details>
 <summary>equals-hashcode-contract examples</summary>
 
-Flags a class that overrides one half of the `equals()`/`hashCode()` contract but not
-the other, or that overloads `equals()` with a non-`Object` parameter instead of
-overriding it.
-
-In Gosu, `==` on a reference type calls `.equals()` under the hood (see
-`identity-compare-on-value` for the related `===` pitfall), so a custom
-`equals()` gets exercised far more often than in Java, where `==` is always identity.
-If a class overrides `equals()` but not `hashCode()`, two instances can compare equal
-with `==` while a `HashMap`, `HashSet`, `distinct()`, or `toMap()`
-key lookup silently treats them as different - the classic broken hash contract, and one that
-fails quietly rather than with an error.
+Flags a class that overrides only one of `equals()` and `hashCode()`, or that overloads
+`equals()` with a non-`Object` parameter. Gosu's `==` calls `equals()`, so
+two objects can compare equal yet be distinct keys in a `HashMap` or `HashSet`.
 
 Configuration:
 
-  - `checkHashCodeWithoutEquals` (boolean, default `true`) - when `false`,
-      a class that overrides only `hashCode()` is not flagged.
-  - `checkCovariantEquals` (boolean, default `true`) - when `false`, a class
-      whose only `equals` declaration takes a non-`Object` parameter is not flagged.
+  - `checkHashCodeWithoutEquals` (default `true`) - flag `hashCode()` alone
+  - `checkCovariantEquals` (default `true`) - flag the non-`Object` overload
 
 ```gosu
-// Noncompliant - overrides equals() but inherits the default hashCode(); two "equal" Widgets
-// hash to different buckets, so a HashSet<Widget> can hold both as if they were distinct
+// Noncompliant - no hashCode()
 class Widget {
   var _id : int
   override function equals(o : Object) : boolean {
@@ -2774,23 +2879,11 @@ class Widget {
   }
 }
 
-// Noncompliant - overloads equals() instead of overriding it; == and HashMap/HashSet never
-// call this method, since both always bind to equals(Object)
+// Noncompliant - overload; HashMap never calls it
 class Money {
   var _cents : int
   function equals(o : Money) : boolean {
     return o._cents == _cents
-  }
-}
-
-// Compliant - both methods overridden together, using the same field
-class Widget {
-  var _id : int
-  override function equals(o : Object) : boolean {
-    return o typeis Widget && o._id == _id
-  }
-  override function hashCode() : int {
-    return _id
   }
 }
 ```
@@ -2866,36 +2959,19 @@ catch (e : Exception) {
 <details>
 <summary>expensive-construction-in-loop examples</summary>
 
-Flags construction of well-known expensive objects inside a loop, where a new instance is
-built on every iteration even though one instance created before the loop would do.
+Flags construction of a known expensive object on every iteration of a for-each, `while` or
+`do-while` loop. This is performance advice, reported at low severity.
 
-This is performance advice, not a correctness bug, so it reports at low severity. Disable
-it with `--skip-rules expensive-construction-in-loop`.
-
-Built-in types (kept deliberately short so the rule stays quiet on ordinary code):
-
-  - `new java.text.SimpleDateFormat(...)` - parses its pattern on every construction.
-      Not thread-safe: hoist it out of the loop as a local, or switch to
-      `java.time.format.DateTimeFormatter`, which is immutable.
-  - `java.security.MessageDigest.getInstance(...)` - a security-provider lookup on every
-      call. Not thread-safe: hoist it out of the loop as a local and call `reset()`
-      (or just `digest()`, which resets it) between uses.
-  - `javax.xml.parsers.DocumentBuilderFactory.newInstance()` - scans the classpath for
-      an XML implementation on every call. Not thread-safe: hoist it as a local.
-  - `new com.fasterxml.jackson.databind.ObjectMapper()` - builds large internal caches.
-      Thread-safe once configured: hoist it out of the loop or into a static field.
-
-`Pattern.compile()` is not reported here - `regex-compile-in-loop` already
-covers it, and `java.util.regex.Pattern` is ignored even if listed in `extraTypes`.
-A construction inside a nested loop is reported once. Loops are for-each, while and do-while.
-Code inside a closure written in a loop is not reported, because the closure may run after
-the loop rather than once per iteration; a loop written inside a closure is checked normally.
+Built-in types: `SimpleDateFormat`, `MessageDigest.getInstance(...)` and
+`DocumentBuilderFactory.newInstance()` (not thread-safe: move to a local before the loop), and
+Jackson's `ObjectMapper` (thread-safe: a local or static field). `Pattern.compile()` is
+covered by `regex-compile-in-loop`. Code in a closure written inside a loop is not reported.
 
 Configuration:
 
-  - `extraTypes` - additional types to flag (comma-separated FQNs or simple names).
-      Matches `new T(...)` and static factories on `T` that return a `T`.
-  - `disableDefaults=true` - replace the built-in list with only `extraTypes`
+  - `extraTypes` - additional types (comma-separated names); matches `new T(...)` and
+      static factories on `T` that return a `T`
+  - `disableDefaults=true` - use only `extraTypes`
 
 ```gosu
 // Noncompliant
@@ -2950,11 +3026,12 @@ on a restricted host.
 The rule flags three groups of write entry points:
 
   - JDK constructors: `FileWriter`, `FileOutputStream`,
-      `RandomAccessFile`
+      `RandomAccessFile` (not when its mode is the literal `"r"`)
   - JDK NIO / Guava `Files`: `write`, `writeString`,
       `newBufferedWriter`, `newOutputStream`, `createTempFile`,
       `copy`, `move`, `append`, `asByteSink`, `asCharSink`,
-      `touch`, `createTempDir`
+      `touch`, `createTempDir`; Guava `MoreFiles` is checked too, and
+      `Files.copy(Path, OutputStream)` is not flagged
   - Apache Commons IO `FileUtils`: `writeStringToFile`,
       `writeByteArrayToFile`, `writeLines`, `write`, `touch`,
       `copyFile`, `copyDirectory`, `copyToDirectory`,
@@ -2980,7 +3057,8 @@ function persist(data : String) {
 <summary>float-equality examples</summary>
 
 Flags `==` and `!=` comparisons where either operand is a `float`
-or `double` (primitive or boxed).
+or `double` (primitive or boxed), except comparisons with `null` and the NaN test
+`d != d`.
 
 Floating point numbers cannot represent most decimal fractions exactly. Arithmetic
 operations introduce rounding error, so two values that are mathematically equal may
@@ -3004,37 +3082,23 @@ if (a.add(b).compareTo(new BigDecimal("0.3")) == 0) { ... }
 <details>
 <summary>floating-future examples</summary>
 
-Flags a call whose resolved return type is `Future` (or a subtype) when its result is
-discarded - used as a bare statement instead of being assigned, chained, or returned.
+Flags a call returning a `Future` (including `CompletableFuture` and Guava's
+`ListenableFuture`) used as a bare statement. Nothing checks whether the work succeeded, and
+its exceptions vanish. The return type is resolved, not guessed from the method name.
 
-A "floating" future like this is a silent trap: the work it represents may still be running
-in the background, but nothing ever checks whether it succeeded, and any exception it throws
-simply vanishes instead of surfacing anywhere. This is the type-aware distinction from a
-name-based check - it resolves the call's actual return type instead of guessing from method
-names like `submit`/`schedule`, which would misfire on unrelated domain methods
-that happen to share a name but return something else entirely.
-
-Covers all `java.util.concurrent.Future` subtypes by resolved type identity:
-`Future` itself, `CompletableFuture`, and Guava `ListenableFuture`.
+Not reported, because no new work starts: calls on `java.util` maps, collections and queues
+that hand back a stored future, such as `put` and `remove`, and `get()`, `orElse()` or `orElseThrow()` on an
+`Optional`.
 
 ```gosu
-// Noncompliant - the future's completion/exception is never observed
+// Noncompliant
 executor.submit(task)
+CompletableFuture.supplyAsync(work).thenAccept(\ r -> print(r))  // failure is dropped
 
-// Compliant - result is assigned so it can be inspected later
+// Compliant
 var future = executor.submit(task)
-
-// Compliant - chained to .get(), whose own return type is the task's result, not a
-// Future - so the completion is actually observed here, and nothing is discarded
-executor.submit(task).get()
-
-// Compliant - returned to the caller, who is responsible for it
 return executor.submit(task)
-
-// Noncompliant - thenAccept only runs on success; a failure is silently dropped
-CompletableFuture.supplyAsync(work).thenAccept(\ r -> print(r))
-
-// Compliant - whenComplete sees both the result and the exception
+executor.submit(task).get()
 CompletableFuture.supplyAsync(work).whenComplete(\ r, ex -> report(r, ex))
 ```
 
@@ -3045,7 +3109,7 @@ CompletableFuture.supplyAsync(work).whenComplete(\ r, ex -> report(r, ex))
 Detects when a collection is mutated while being iterated in a for-each loop.
 
 Calls to add, addAll, remove, removeAll, clear, retainAll, addFirst, addLast,
-removeFirst, removeLast on the same collection variable that is the iterable in the
+removeFirst, removeLast, put, putAll on the same collection variable that is the iterable in the
 enclosing for-each loop cause ConcurrentModificationException.
 
 ### Flagged - modifying the iterable collection
@@ -3073,6 +3137,23 @@ function example() {
 }
 ```
 
+### Not flagged
+
+A mutation inside a lambda that a JDK collection or map stores (`callbacks.add(\ -> list.clear())`: it
+runs later, if at all, not as part of this iteration; a domain `runner.add(\ -> ...)` may run it at once, so
+it does not count), and a mutation that is directly
+followed by `return`, by a `break` that ends this loop (not just a `switch` case) or
+by a `throw` that nothing inside the loop catches: the iterator is never advanced again.
+
+### Not flagged - collections made for this
+
+A variable whose declared type is a `CopyOnWriteArrayList`, `CopyOnWriteArraySet`,
+`ConcurrentMap`, `ConcurrentLinkedQueue`, `ConcurrentLinkedDeque`,
+`ConcurrentSkipListSet`, `BlockingQueue` or `BlockingDeque` (or a subtype of
+one) is never reported: iterating them while changing them is allowed. A `List` variable that
+happens to hold a `CopyOnWriteArrayList` is still reported, because only the declared type is seen.
+A collection whose type does not resolve is not reported either.
+
 ### Scope limitation
 
 Tracks identifiers and field chains, including mixed `this._list`/`_list`
@@ -3084,82 +3165,50 @@ and is not flagged.
 <details>
 <summary>format-arg-count examples</summary>
 
-Flags printf-style format calls where the number of placeholders does not match the
-number of arguments.
+Flags `String.format()` calls where the number of placeholders does not match the
+number of arguments. `printf` and `Formatter.format` are not checked, and neither
+are patterns with explicit argument indexes (`%1$s`), non-literal patterns or a
+pre-built argument array.
 
-`String.format()` and similar methods accept a format pattern and a variable
-number of arguments. A mismatch between the placeholder count and the argument count
+A mismatch between the placeholder count and the argument count
 is almost always a bug - either a placeholder was added/removed without updating the
 arguments, or vice versa.
 
 ```gosu
 // Noncompliant - 2 placeholders, 3 arguments
-var msg = String.format("Name: %s, Age: %d", name, age, extra)
+var msg = String.format("Name: %s, Age: %d", {name, age, extra})
 
 // Noncompliant - 3 placeholders, 2 arguments
-var msg = String.format("%s scored %d out of %d", name, score)
+var msg = String.format("%s scored %d out of %d", {name, score})
 
 // Compliant - counts match
-var msg = String.format("Name: %s, Age: %d", name, age)
+var msg = String.format("Name: %s, Age: %d", {name, age})
 
 // Compliant - %% and %n do not consume arguments
-var msg = String.format("Rate: %.1f%% %n", rate)
+var msg = String.format("Rate: %.1f%% %n", {rate})
 ```
 
 </details>
 <details>
 <summary>frozen-log-level examples</summary>
 
-Flags `static` fields that are set from a logger level check, such as
-`static var _debug = LOG.DebugEnabled`, or assigned from one inside a function or
-constructor (`_debug = LOG.DebugEnabled`).
+Flags `static` fields set from a logger level check, in the declaration
+(`static var _debug = LOG.DebugEnabled`) or by later assignment. The field freezes the level,
+so changing it at runtime has no effect. Call the check where it is used.
 
-A static field keeps one value for the life of the class. Storing
-`isDebugEnabled()` there freezes the log level at that moment: if the level is changed
-at runtime (logging framework reconfiguration, JMX, an admin console) the stored boolean never
-changes, so debug output cannot be switched on or off without restarting the application.
-Call the check at each use site instead - it is cheap, and always reflects the current level.
-
-Both the Java method form (`LOG.isDebugEnabled()`) and the Gosu property form
-(`LOG.DebugEnabled`) are recognised for the trace, debug, info, warn and error levels.
-`isLoggable(Level)` (java.util.logging) and `isEnabled(Level)` (Log4j 2) are
-recognised as method calls taking exactly one argument. A compound initializer such as
-`LOG.DebugEnabled and Config.Verbose` is reported once per field initializer or
-assignment statement.
-
-Only static fields are checked, and only plain assignments to them (not
-`MyClass.field = ...`). A function that just returns the check is fine, because it runs
-again on every call. Reading the level into a local variable is also fine, for example
-once before a tight loop in a small method: the value only lives for that one call, so it
-cannot go stale. The opposite problem - a log call with no level check at all -
-is covered by `unguarded-log-call`.
+Method and property forms are recognized for all levels, as are `isLoggable(level)` and
+`isEnabled(level)`. A local variable is fine, as is a function that returns the check. A
+write written as `MyClass.field = ...` is not checked. Missing level checks are covered by
+`unguarded-log-call`.
 
 ```gosu
-// Noncompliant - level is read once at class load and never updated
-static var LOG = LoggerFactory.getLogger(MyClass)
+// Noncompliant
 static var _debug = LOG.DebugEnabled
 
-// Noncompliant - same problem, set later from a function or constructor
-static function init() {
-  _debug = LOG.DebugEnabled
-}
-
-// Compliant - the check runs each time, so it follows runtime level changes
-static var LOG = LoggerFactory.getLogger(MyClass)
-
+// Compliant
 function work() {
   if (LOG.DebugEnabled) {
     LOG.debug("state=" + describe())
-  }
-}
-
-// Compliant - a local lives for one call, so it cannot go stale
-function processAll(items : List<Item>) {
-  var debug = LOG.DebugEnabled
-  for (item in items) {
-    if (debug) {
-      LOG.debug("item=" + item)
-    }
   }
 }
 ```
@@ -3194,6 +3243,8 @@ var result = future.get(5, TimeUnit.SECONDS)
 <summary>gson-unsafe-type-dispatch examples</summary>
 
 Flags custom Gson deserializers that read a type label from JSON and resolve classes dynamically.
+A `get("type")` on a receiver known to be something other than Gson, such as a `Map`, is
+not counted.
 
 Gson is safe by default - it does not provide a built-in feature equivalent to Jackson
 default typing. The risk appears only when application code recreates polymorphic type
@@ -3228,55 +3279,29 @@ class SafeDeserializer implements JsonDeserializer {
 <details>
 <summary>hardcoded-hex-token examples</summary>
 
-Flags string literals that contain a long, high-entropy alphanumeric run consistent
-with a hardcoded API token, key, or secret. The detector scans inside each
-literal for embedded runs, so tokens with conventional provider prefixes
-(`sk_live_...`, `ghp_...`, `xoxb-...`) are caught alongside bare
-random strings.
-
-A run must contain at least one letter and a digit-to-length ratio at or above
-`minDigitRatio` (default `0.10`). This excludes long descriptive
-identifiers like `"getUserAccountByEmailAddress"` (no digits) as well as
-identifier strings with a small digit suffix/infix bolted onto an otherwise
-alphabetic stem (digits well under 10% of the run). Known low-entropy magic
-constants like `DEADBEEF` are excluded by the entropy threshold.
-Literals containing `"://"` are treated as URLs and skipped wholesale -
-URL paths often hit the alphabet's slash and produce a single very long run
-that is not a credential.
-
-Output redacts the literal to a short prefix followed by an ellipsis so the
-violation message itself does not leak the secret to logs or trackers.
+Flags string literals containing a long, high-entropy alphanumeric run that looks like a hardcoded
+API token, key or secret, including one after a provider prefix such as `sk_live_` or
+`ghp_`. A run needs at least one letter and enough digits. Literals containing `"://"`
+are skipped as URLs. The message shows only a short prefix, so it does not leak the secret.
 
 Configurable via `--rule-config`:
 
-  - `minLength` - minimum run length to check (default: `20`)
-  - `entropyThreshold` - minimum Shannon entropy in bits/char to flag
-      (default: `4.0`; lower to ~3.5 to also catch hex tokens, MD5s, UUIDs)
-  - `minDigitRatio` - minimum digits/length ratio required to flag a run
-      (default: `0.10`). Filters identifier-style strings with a small
-      digit cluster bolted onto a long alphabetic stem.
-  - `ignorePureHex` - when `true`, skip any run composed entirely of
-      hex digits (`0-9a-fA-F`). Useful in combination with a lowered
-      `entropyThreshold` to keep catching mixed-alphabet tokens while
-      filtering UUIDs without dashes, MD5/SHA digests, and git SHAs
-      (default: `false`)
-
-Examples below use synthetic prefixes (`fake_key_`, `fakepat_`) in
-place of real provider prefixes (`sk_live_`, `ghp_`) so this file
-does not trip secret scanners. The rule keys off run length, entropy, and
-digit+letter mix - not the prefix itself.
+  - `minLength` - minimum run length (default `20`)
+  - `entropyThreshold` - minimum Shannon entropy in bits/char (default `4.0`;
+      about 3.5 also catches hex tokens, MD5s and UUIDs)
+  - `minDigitRatio` - minimum share of digits in a run (default `0.10`)
+  - `ignorePureHex` - skip runs made only of hex digits, such as digests and git SHAs
+      (default `false`)
 
 ```gosu
 // Noncompliant
 var stripe = "fake_key_4eC39HqLyjWDarjtT1zdp7dc"
-var github = "fakepat_16C7e42F292c6912E7710c838347Ae178B4a"
 var bare   = "AbCdEf1234GhIjKl5678MnOpQrSt"
 
 // Compliant
-var magic    = "DEADBEEFCAFEBABEDEADBEEF"   // low entropy
+var magic    = "DEADBEEFCAFEBABEDEADBEEF"     // low entropy
 var name     = "getUserAccountByEmailAddress" // no digits
-var shortVal = "a3f9b2c1"                     // below min-length 20
-var sentence = "the quick brown fox jumps"   // separators break runs; words have no digits
+var shortVal = "a3f9b2c1"                     // too short
 ```
 
 </details>
@@ -3319,12 +3344,21 @@ separator for the current platform at runtime.
 ```gosu
 // Noncompliant
 var lines = items.join("\n")
-writer.write("done\r\n")
+writer.write("\r\n")
 
 // Compliant
 var lines = items.join(System.lineSeparator())
-writer.write("done" + System.lineSeparator())
+writer.write(System.lineSeparator())
 ```
+
+Only a literal that consists of the separator alone is reported; `"done\n"` is not.
+
+A literal that only reads text is not reported: as an argument of `split`,
+`contains`, `indexOf`, `lastIndexOf`, `replace`, `replaceAll`,
+`startsWith`, `endsWith` or `equals` on a `String` (first argument only; the
+replacement of `replace` is output and stays reported), the literal describes
+the data being searched, not the platform. Swapping in `System.lineSeparator()` there would
+make the call stop matching `\n`-only text on Windows.
 
 </details>
 <details>
@@ -3350,6 +3384,9 @@ var truncated = "550e8400-e29b-41d4"   // partial UUID, no full match
 var notHex    = "550e8400-XXXX-41d4-a716-446655440000"
 ```
 
+A UUID that is the whole initializer of a `final` field is not reported: that field is the
+named constant the message asks for. A UUID inside a larger expression still is.
+
 </details>
 <details>
 <summary>identity-compare-on-value examples</summary>
@@ -3358,7 +3395,8 @@ Flags `===` and `!==` comparisons where either operand is a `String`, a
 boxed numeric wrapper, `BigDecimal`, or `BigInteger`.
 
 Gosu inverts Java's equality operators: `==` already means value equality (it calls
-`.equals()` under the hood), and `===` means reference identity. A developer
+`.equals()` for most types, and compares `BigDecimal` values numerically, ignoring
+scale), and `===` means reference identity. A developer
 reaching for `===` out of Java habit - expecting it to be the "strict" or "more correct"
 comparison - silently gets identity comparison instead. For types like `BigDecimal`,
 two values that are mathematically equal are almost never the same object instance, so the
@@ -3371,12 +3409,13 @@ var a = new BigDecimal("10.00")
 var b = new BigDecimal("10.00")
 if (a === b) { ... }
 
-// Compliant - == calls .equals(), comparing by value
+// Compliant - == compares by value
 if (a == b) { ... }
-
-// Compliant - compareTo() ignores scale differences that .equals() would catch
-if (a.compareTo(b) == 0) { ... }
 ```
+
+`Character` operands are included, `Boolean` ones are not. Not flagged: comparisons
+with `null`, and the identity fast path `a === b || a.equals(b)` (or
+`a.compareTo(b) == 0`).
 
 </details>
 <details>
@@ -3437,63 +3476,26 @@ if (boxedRetries == null) { ... }   // Integer can be null
 <details>
 <summary>indexed-removal examples</summary>
 
-Detects when list.remove(index) is called where the index is the loop variable
-of an enclosing for-each iteration.
+Flags `list.remove(i)` where `i` is the for-each loop variable: later elements shift
+left, so the loop skips or misses elements. Only `java.util.List` receivers are checked.
 
-Calling remove(index) during iteration by index causes index shifting: if you remove
-the element at index 3, elements 4+ shift left, so the next iteration processes the
-wrong element.
-
-Only a `java.util.List` is checked. `Set.remove(i)` and `Map.remove(i)`
-remove by value or key, so nothing shifts, and a receiver whose type is missing from the
-classpath is left alone because it cannot be told apart from those.
-
-### Flagged - calling remove(i) where i is the for-each loop variable
 ```gosu
-function example() {
-  var list = new ArrayList<String>(){"a", "b", "c"}
-  for (i in 0..|list.Count) {
-    if (someCondition) {
-      list.remove(i)  // VIOLATION: index shifts after removal
-    }
+// Noncompliant
+for (i in 0..|list.Count) {
+  if (someCondition) {
+    list.remove(i)
   }
+}
+
+// Compliant - iterating backwards
+for (i in (list.Count - 1)..0) {
+  list.remove(i)
 }
 ```
 
-### Not flagged - remove is outside the loop
-```gosu
-function example() {
-  var list = new ArrayList<String>(){"a", "b", "c"}
-  var idx = -1
-  for (i in 0..|list.Count) {
-    if (someCondition) {
-      idx = i
-    }
-  }
-  if (idx >= 0) {
-    list.remove(idx)  // OK: outside the loop
-  }
-}
-```
-
-### Not flagged - remove argument is a different variable
-```gosu
-function example() {
-  var list = new ArrayList<String>(){"a", "b", "c"}
-  for (i in 0..|list.Count) {
-    list.remove(0)  // OK: remove literal, not loop variable
-  }
-}
-```
-
-### Fix
-
-Use backwards iteration for safe index-based removal:
-```gosu
-for (i in (list.Count - 1).downto(0)) {
-  list.remove(i)  // Safe: iterating backwards prevents index shift
-}
-```
+Also not flagged: removing some other index, a boxed `Integer` loop variable (it removes by
+value), and a removal directly followed by `return`, a `break` that ends the loop, or an
+uncaught `throw`.
 
 </details>
 <details>
@@ -3517,6 +3519,9 @@ private static final Set<String> GREETINGS = {"Hello", "World"} as Set<String>
 if (GREETINGS.contains(greeting)) { ... }
 ```
 
+A list literal is flagged only when every element is a literal; one holding variables or calls
+is left alone.
+
 </details>
 <details>
 <summary>insecure-random examples</summary>
@@ -3538,11 +3543,11 @@ is a faster alternative that at least avoids the shared-state contention of
 ```gosu
 // Noncompliant
 var rng = new Random()
-var token = rng.nextLong().toString(16)
+var token = Long.toHexString(rng.nextLong())
 
 // Compliant
 var rng = new SecureRandom()
-var token = rng.nextLong().toString(16)
+var token = Long.toHexString(rng.nextLong())
 ```
 
 </details>
@@ -3551,6 +3556,7 @@ var token = rng.nextLong().toString(16)
 
 Flags `SSLContext.getInstance()` called with a deprecated protocol version.
 
+The argument may be a literal or a constant. `"SSL"` is flagged too.
 Protocol versions SSLv2, SSLv3, TLSv1, and TLSv1.1 have known cryptographic
 vulnerabilities (POODLE, BEAST, CRIME) and are deprecated by RFC 8996. Code that
 explicitly requests one of these protocols downgrades security regardless of the
@@ -3571,7 +3577,8 @@ SSLContext.getInstance("TLSv1.3")
 <details>
 <summary>insecure-tls-trust examples</summary>
 
-Flags classes that implement `HostnameVerifier` or `X509TrustManager`,
+Flags classes that implement `HostnameVerifier` or `X509TrustManager`, and blocks
+used as a `HostnameVerifier`,
 both of which are commonly overridden to disable TLS certificate and hostname
 validation - a critical security vulnerability.
 
@@ -3614,9 +3621,11 @@ Flags `var` declarations with a floating-point type (`double`/`float`)
 whose initializer is an integer division - the quotient is truncated to an integer
 before it gets widened to the declared type, silently discarding the fractional part.
 
-Gosu (like Java) computes `a / b` using integer division whenever both operands are
-integral. Only the already-truncated result gets converted to `double`/`float`
-afterward - by then the fractional part is gone for good. Widening at least one operand
+Gosu computes `a / b` using integer division when both operands are integral variables or
+expressions. Only the already-truncated result gets converted to `double`/`float`
+afterward - by then the fractional part is gone for good (runtime, Gosu 1.18.7: two `int`
+variables holding 3 and 2 give 1.0). An integer literal operand takes the target type instead, so
+`var average : double = total / 2` gives 1.5 and is not reported. Widening at least one operand
 before the division runs (so the division itself happens in floating-point) fixes it.
 
 ```gosu
@@ -3624,19 +3633,20 @@ before the division runs (so the division itself happens in floating-point) fixe
 var average : double = totalScore / count
 
 // Noncompliant - casting the whole quotient doesn't help; the truncation already happened
-var average : double = (double) (totalScore / count)
+var average : double = (totalScore / count) as double
 
 // Compliant - widen an operand first so the division itself is floating-point
-var average : double = (double) totalScore / count
-var average : double = totalScore / (double) count
+var average : double = totalScore as double / count
+var average : double = totalScore / (count as double)
 ```
 
 </details>
 <details>
 <summary>interval-boundary-confusion examples</summary>
 
-Flags inclusive `..` range literals whose right-hand side is a
-`.size()`, `.length()`, or `.Count` call.
+Flags inclusive `..` range literals that start at `0` and whose right-hand side is a
+`.size()`, `.length()`, or `.Count` call. A range that starts at another value
+(for example `1..items.Count` over 1-based positions) is not reported.
 
 Gosu provides `0..n` (inclusive upper bound) and `0..|n`
 (exclusive upper bound). When the upper bound is a size or length, the intent
@@ -3650,13 +3660,17 @@ for (i in 0..items.size()) { ... }
 
 // GOOD - exclusive upper bound
 for (i in 0..|items.size()) { ... }
+
+// GOOD - 1-based positions, the inclusive end is the last item
+for (n in 1..items.size()) { use(items.get(n - 1)) }
 ```
 
 </details>
 <details>
 <summary>jackson-default-typing examples</summary>
 
-Flags `ObjectMapper.enableDefaultTyping()` and `activateDefaultTyping()` calls
+Flags `ObjectMapper.enableDefaultTyping()`, `activateDefaultTyping()` and
+`setDefaultTyping()` calls, on a mapper or a mapper builder,
 that enable polymorphic deserialization and open gadget-chain attack vectors.
 
 Default typing instructs Jackson to embed Java class names in serialized JSON and
@@ -3681,20 +3695,23 @@ var result = mapper.writeValueAsString(obj)
 
 Flags Gosu methods that override a `final` Java method.
 
+The override is matched to the Java method by name and parameter types, so overriding a non-final
+overload of a name that also has a final overload is not reported.
+
 A Java method marked `final` establishes a contract that subclasses must
 not override it. When a Gosu class extends a Java class and overrides a final method,
-it violates this contract. The Gosu compiler may not always catch this at parse time,
-so this rule provides a reliable lint-time check.
+it violates this contract. The compiler rejects this too, but lint continues past compile
+errors by default, so this rule names the problem in the lint report.
 
 ```gosu
-// Noncompliant - if java.util.AbstractList.get() were final
-class MyList extends AbstractList<String> {
-  override function get(i : int) : String { return "x" }
+// Noncompliant - Thread.join() is final
+class Worker extends java.lang.Thread {
+  override function join() { }
 }
 
-// Compliant - override a non-final method
-class MyList extends AbstractList<String> {
-  override function size() : int { return 0 }
+// Compliant - run() is not final
+class Worker extends java.lang.Thread {
+  override function run() { }
 }
 ```
 
@@ -3721,6 +3738,72 @@ var s = (String) o
 
 // Compliant
 var s = o as String
+```
+
+</details>
+<details>
+<summary>jdk-clock-read examples</summary>
+
+Flags code that reads the JVM wall clock directly - `new Date()`,
+`Calendar.getInstance()`, `java.time` `now()` - so a team can see where JDK
+dates are created.
+
+The rule only reports the JDK construction. It does not say what to use instead, because
+that depends on the platform. Gosu's `Date.Now` (and `Date.Today`,
+`Date.Yesterday` and `Date.Tomorrow`, which are built on it) reads
+`IEntityAccess.getCurrentTime()`, which returns `new Date()` by default. A larger
+framework can override that hook so tests or batch runs can move "now" to a chosen date, and
+the `Date.*` properties then follow it. A framework does not have to override it:
+without an override, those properties read the JVM clock like `new Date()` does. A team
+can also pair this rule with its own that names the replacement.
+
+Disabled by default. The rule cannot tell a clock read used for business
+logic from one used to time code (a start and end `Date` subtracted to log a duration),
+because that depends on intent. It flags both. Suppress the rule where a direct clock read is
+wanted:
+`@SuppressWarnings("gslint:jdk-clock-read")` on a function, constructor, field or
+whole class, including a method or field of an anonymous class.
+
+### Flagged
+
+  - `new Date()`, including an anonymous subclass
+  - `Calendar.getInstance(...)` and `Calendar.Instance`, also through a subclass
+  - `new GregorianCalendar()`, and with only a time zone and/or locale
+  - `now()` and `now(ZoneId)` on the `java.time` types, and `Instant.now()`
+  - The JVM-backed `Clock` factories (`systemUTC()`, `systemDefaultZone()`,
+      `system(zone)` and the `tick...(zone)` methods)
+  - `System.currentTimeMillis()` passed into a date, also in arithmetic:
+      `new Date(System.currentTimeMillis() - ttl)`,
+      `cal.TimeInMillis = System.currentTimeMillis()`
+  - A constructor of your own `Date` or `GregorianCalendar` subclass that reads the
+      clock through `super()`, written or implicit
+
+### Not flagged
+
+  - `new Date(millis)` for any other value, and `GregorianCalendar` constructors
+      given date fields
+  - `System.currentTimeMillis()` passed to `Duration` or `Period`, such as
+      `Duration.ofMillis(System.currentTimeMillis() - start)`
+  - Other uses of `System.currentTimeMillis()` and `System.nanoTime()`, including
+      through a local variable: the rule follows no data flow
+  - `now(Clock)`, where the caller chose the clock, and `Date.Now`,
+      `Date.Today`, `Date.Yesterday` and `Date.Tomorrow`, which go through
+      Gosu's replaceable clock hook instead of calling the JVM directly
+  - A method of your own that only shares a name, such as your own static `getInstance`
+  - A `Date` subclass that comes from a jar, and Joda-Time
+
+```gosu
+// Noncompliant
+var created = new Date()
+var stamp = new Timestamp(System.currentTimeMillis())
+var cal = Calendar.getInstance()
+var today = LocalDate.now()
+var clock = Clock.systemUTC()
+
+// Not flagged
+var today = LocalDate.now(clock)
+var start = System.nanoTime()
+var copy = new Date(other.Time)
 ```
 
 </details>
@@ -3803,6 +3886,12 @@ function processPayment(amt : BigDecimal) {
 }
 ```
 
+A message matches when it is the function's name, or starts with a word such as "entering",
+"started", "begin", "exiting", "leaving", "finished" or "returning from" (or an arrow such as
+`>>>`). So `LOG.debug("Started 3 worker threads")` is flagged too. Only string
+literals, including templates, in top-level statements of functions and constructors are checked: a log inside a
+`try` body is not.
+
 </details>
 <details>
 <summary>malformed-string-interpolation examples</summary>
@@ -3818,15 +3907,17 @@ Three patterns are detected:
   - **Bare $identifier** - $ followed directly by an
       identifier name; the correct form wraps it in ${...}.
 
+The compiler normally rejects the first two itself, so the bare `$identifier` is the
+case to expect.
+
+A $ that is clearly not interpolation is left alone: one that directly follows
+a letter or digit (a binary class name such as com.example.Outer$Inner) and one the
+author escaped with a backslash (\$amount).
+
 ```gosu
 // Noncompliant - bare $identifier; use ${name} instead
 var msg = "Hello $name, welcome!"
 
-// Noncompliant - unclosed interpolation; missing closing brace
-var msg = "Value is ${value"
-
-// Noncompliant - wrong closing delimiter; ) instead of closing brace
-var msg = "Result: ${compute())"
 
 // Compliant - use string concatenation or correct ${...} syntax
 var msg = "Hello " + name + ", welcome!"
@@ -3838,7 +3929,8 @@ var msg = "Value is " + value
 <summary>manual-stream-copy examples</summary>
 
 Flags loops that manually copy a stream by calling `read()` and `write()`
-inside the same loop body.
+inside the same loop body. Both receivers must be an `InputStream`, `OutputStream`,
+`Reader`, `Writer` or NIO byte channel; unresolved receivers are not reported.
 
 Manually copying a stream is verbose, error-prone (off-by-one on the byte count,
 forgetting to flush), and reinvents functionality already provided by utility classes.
@@ -3867,10 +3959,14 @@ Detects `map()` calls whose lambda returns a collection, producing a nested
 collection that is never flattened.
 
 When a `map()` lambda returns a `List`, `Set`, or other collection,
-the result is a collection-of-collections (e.g. `List>`). If the caller
+the result is a collection-of-collections (e.g. `List<List<T>>`). If the caller
 does not subsequently flatten the result, this is almost always unintentional and leads
 to type errors or unexpected behaviour. The idiomatic fix is to replace `map + flatten`
 with `flatMap`, or to explicitly call `.flatten()` on the result.
+
+Only a receiver that is an `Iterable` or an array is checked, and only a lambda that returns a
+`java.util.Collection` (the type Gosu's `flatMap` accepts). A domain class's own
+`map`, `Optional.map`, a `Stream` and a receiver whose type is missing are left alone.
 
 ### Flagged
 ```gosu
@@ -3897,9 +3993,9 @@ Unless a class overrides `toString()`, calling it produces the default
 `ClassName@hexhash` format inherited from `Object` - a memory-address-derived
 string that is almost never what the caller actually wanted to print, log, or compare.
 
-Array, `Stream`, and `Optional` receivers are deliberately out of scope here -
-those are already covered by `ToStringMisuseRule` (`tostring-misuse`), which gives
-them more specific advice than "override toString()" would. Enum receivers are also excluded:
+Array, `Stream`, and `Optional` receivers are deliberately out of scope here:
+`tostring-misuse` covers explicit `toString()` calls on them with more specific
+advice. An array in interpolation or concatenation is reported by neither rule. Enum receivers are also excluded:
 `Enum.toString()` is itself a real override (it returns the constant's name), so an enum
 constant is never missing a meaningful `toString()`. Abstract-class and interface
 receivers are skipped too - the runtime object is always a concrete subtype that may supply
@@ -3954,23 +4050,19 @@ var display = name ?: ""
 <details>
 <summary>precision-loss-narrowing-cast examples</summary>
 
-Flags narrowing casts and implicit coercions to `int`/`Integer` from wider
-numeric types that silently lose precision.
+Flags narrowing casts to `int`/`Integer` from wider numeric types that silently
+lose precision.
 
 Casting a `long`, `double`, `float`, `BigDecimal`, or
-`BigInteger` to `int` silently truncates or overflows the value. The Gosu
-compiler also inserts these coercions implicitly when a wider expression is assigned to
-an `int` variable or passed to an `int` parameter - no `as` keyword
-appears in source, making them especially easy to miss in code review.
+`BigInteger` to `int` silently truncates or overflows the value. Gosu does not
+narrow implicitly: assigning or passing a wider value without `as` is a compile error,
+which this rule also reports when linting such a file.
 
 ```gosu
 // Noncompliant - explicit narrowing cast
 var count : int = totalRows as int        // totalRows is long; overflows silently above 2^31
 var truncated : int = 1.9 as int          // loses fraction - result is 1, not 2
 
-// Noncompliant - implicit narrowing coercion
-var x : int = getLongValue()              // compiler inserts implicit as int
-processItem(computeOffset())              // computeOffset() returns long, param is int
 
 // Compliant - use safe conversion helpers
 var count : int = Math.toIntExact(totalRows)   // throws on overflow
@@ -3982,13 +4074,12 @@ var fromBd : int = bigDecVal.intValueExact()    // throws on fraction
 <details>
 <summary>prefer-object-utils examples</summary>
 
-Suggests `ObjectUtils` helpers for hand-written null checks.
-The rule only reports when `org.apache.commons.lang3.ObjectUtils` resolves in the
-analyzed project, and only suggests methods that exist in the version it finds.
+Suggests `ObjectUtils` helpers for hand-written null checks. Reports only when
+`org.apache.commons.lang3.ObjectUtils` resolves, and only methods that version has.
 
-Null-check chains of at least 3 operands (configurable with key
-`"minOperands"`) map to `allNotNull`, `anyNull`, `allNull` or
-`anyNotNull`. Null defaults map to `getIfNull` or `firstNonNull`.
+Null-check chains of at least 3 operands (`minOperands`) map to `allNotNull`,
+`anyNull`, `allNull` or `anyNotNull`; null defaults map to `getIfNull` or
+`firstNonNull`.
 
 ```gosu
 // Noncompliant
@@ -4002,29 +4093,12 @@ var name = ObjectUtils.getIfNull(nickname, "unknown")
 title = ObjectUtils.getIfNull(title, "untitled")
 ```
 
-By default only local variables and parameters are rewritten. Anything else could behave
-differently once its read is moved, merged or skipped, so it is left alone:
+By default only locals and parameters are rewritten, since moving a field, property or method
+read can change behavior. `--rule-config prefer-object-utils:allowFieldReads=true` also
+rewrites reads of plain fields, never properties or method calls.
 
-  - a field (a `volatile` field changes memory ordering when read early, and another
-      thread can change a field between a ternary's two reads)
-  - a property or member access such as `a.b` (a getter, even a compiler-generated
-      one, can be overridden by a subclass to do anything)
-  - a method call
-
-Set `allowFieldReads=true` to also rewrite plain fields, either named directly
-(`_count`) or reached through a receiver (`order.Total`), where the project accepts
-the extra or fewer field reads. It covers reads only: `if (_f == null) { _f = y }` is
-still left alone because the rewrite would also write the field back. Properties and method
-calls are never rewritten, with or without the setting.
-
-```gosu
---rule-config prefer-object-utils:allowFieldReads=true
-```
-
-Also not flagged: a variable tested twice in one chain, a later check that depends on an
-earlier one (`a != null and a.b != null`), and code that already uses Gosu's
-`?:` operator. A default value that is not a literal or a local gets the lazy
-`getIfNull(x, \ -> y)` form, so it is still evaluated only when needed.
+Also not flagged: a variable tested twice, a later check that depends on an earlier one
+(`a != null and a.b != null`), and code already using `?:`.
 
 </details>
 <details>
@@ -4053,8 +4127,10 @@ they throw a NullPointerException when `s` is null, so they are not a drop-in fo
 null-safe check. `s?.trim()` is equivalent to `StringUtils.trim(s)`, and the message
 says so.
 
-Only local variables and parameters of type `String` are rewritten. Anything else
-could behave differently once it is read fewer times, so it is left alone. Also not flagged:
+Hand-written checks are rewritten only for local variables and parameters of type
+`String`: anything else could behave differently once it is read fewer times.
+`not StringUtils.isEmpty(x)` and `StringUtils.isBlank(x) == false` are reported for
+any argument (use `isNotEmpty` / `isNotBlank`). Also not flagged:
 `trim()`-based blank checks (they treat Unicode whitespace differently from
 `isBlank`), truncation and case-folding comparisons (they throw on null where the
 library does not), and an `equalsIgnoreCase` call whose argument is not a literal.
@@ -4074,7 +4150,7 @@ assembled from user input.
 ### Flagged
 ```gosu
 Runtime.getRuntime().exec("ls -la")        // VIOLATION
-var pb = new ProcessBuilder("cmd", "/c", "dir")  // VIOLATION
+var pb = new ProcessBuilder({"cmd", "/c", "dir"})  // VIOLATION
 ```
 
 ### Not flagged
@@ -4086,27 +4162,17 @@ myService.exec(query)   // unrelated exec() call on a non-Runtime type
 <details>
 <summary>pure-result-unused examples</summary>
 
-Flags a call used as a bare statement when the call has no effect other than the value it
-returns, so throwing the value away throws the whole call away.
+Flags a bare call statement whose only effect is its return value, so discarding it discards the
+whole call. `s.trim()` never edits `s`, and `list.orderBy(...)` returns a new list
+while `list.sort(...)` sorts in place. Checked, by resolved type:
 
-The classic mistake is expecting an in-place change from a type that cannot change:
-`s.trim()` returns a new String, it never edits `s`. Gosu adds a second trap:
-`list.orderBy(...)` returns a new sorted list, while `list.sort(...)` sorts the
-list in place, so writing `orderBy` as a statement silently does nothing.
-
-What is checked, always by resolved type and never by method name alone:
-
-  - Instance methods of immutable value types: `String`, `BigDecimal`,
-      `BigInteger`, and the `java.time` types `LocalDate`,
-      `LocalDateTime`, `LocalTime`, `ZonedDateTime`, `OffsetDateTime`,
-      `Instant`, `Duration` and `Period`.
+  - Instance methods of `String`, `BigDecimal`, `BigInteger`,
+      `LocalDate`, `LocalDateTime`, `LocalTime`, `ZonedDateTime`,
+      `OffsetDateTime`, `Instant`, `Duration` and `Period`.
   - `Optional.map`, `flatMap`, `filter`, `or`, `orElse` and
       `orElseGet`.
-  - Gosu collection enhancements that build a new value: `orderBy`,
-      `orderByDescending`, `thenBy`, `where`, `map`, `flatMap`,
-      `toList`, `toSet`, `partition`, `concat`, `union`,
-      `reverse`, `mapValues` and similar, plus value-returning queries such as
-      `firstWhere` and `countWhere`.
+  - Gosu collection enhancements that build or query a value, such as `orderBy`,
+      `where`, `map`, `toList`, `reverse` and `firstWhere`.
 
 ```gosu
 // Noncompliant - trim() returns a new String, the result is thrown away
@@ -4126,19 +4192,13 @@ var sorted = people.orderBy(\ p -> p.Name)
 people.sort(\ a, b -> a.Name < b.Name)
 ```
 
-Calls that take a block (`where`, `map`, `flatMap`, `partition` and
-similar) run the block immediately in Gosu, so a discarded `list.map(\ x -> save(x))`
-does perform the saves. The message for those calls says so and suggests `each()`, which
-is the right tool when the block is run for its side effects.
+A discarded `list.map(\ x -> save(x))` does run the block; the message suggests
+`each()`.
 
-Not flagged: `sort`, `sortBy`, `sortByDescending` and `shuffle`
-(they change the list in place), `each` and other void calls, `Optional.orElseThrow`
-(commonly used as an assertion), `single` and `singleWhere` (they throw by design
-when there is not exactly one match), static calls, mutable types such as
-`StringBuilder` and the collections, user-written enhancements, calls on unresolved
-types, `*.` expansion calls (see `expansion-result-unused`), and calls in the body
-of a `try` that has a `catch`, where a discarded call such as
-`nullString.charAt(0)` is a deliberate way to provoke an exception.
+Not flagged: in-place methods (`sort`, `shuffle`), void calls,
+`Optional.orElseThrow`, `single` and `singleWhere`, static calls, mutable types,
+your own enhancements, unresolved types, `*.` expansion calls (see
+`expansion-result-unused`), and calls in a `try` that has a `catch`.
 
 </details>
 <details>
@@ -4152,6 +4212,8 @@ true or always false:
 - `size() > -1` &rarr; always true (same)
 - `size() < 0` &rarr; always false (never happens)
 - `size() <= -1` &rarr; always false (same)
+
+The reversed spellings, such as `0 <= size()`, are flagged too.
 
 Meaningful comparisons (`size() > 0`, `size() >= 1`, `size() == 0`) are not flagged.
 
@@ -4201,7 +4263,8 @@ class/method names change, and carry a measurable runtime overhead.
 
   - **Java Class introspection:** `Class.forName(...)`,
       `.getMethod(...)`, `.getDeclaredField(...)`,
-      `.getConstructor(...)`, etc. on `java.lang.Class`
+      `.getConstructor(...)`, etc. on `java.lang.Class`, and the property
+      forms such as `c.Methods`
   - **Java reflect invocation:** `method.invoke(...)`,
       `field.get(...)`, `field.set(...)`,
       `.setAccessible(true)`, `constructor.newInstance(...)`
@@ -4229,43 +4292,26 @@ class/method names change, and carry a measurable runtime overhead.
 <details>
 <summary>regex-bad-pattern examples</summary>
 
-Flags regex patterns with structural problems that will cause runtime exceptions or
-catastrophic backtracking (ReDoS).
+Flags literal regex patterns that will throw or can backtrack catastrophically (ReDoS), in
+`Pattern.compile()`, `matches()`, `replaceAll()` and `replaceFirst()`:
 
-Six checks are applied to string-literal arguments of `Pattern.compile()`,
-`str.matches()`, `str.replaceAll()`, and `str.replaceFirst()`:
-
-  - **Invalid character range** - e.g. `[a-Z]` (code point 97 > 90) throws
-      `PatternSyntaxException` at runtime.
-  - **Nested quantifiers** - a quantified group whose content also contains a
-      quantifier, e.g. `(a+)+`, causes catastrophic backtracking (ReDoS).
-  - **Overly broad pattern** - a pattern that is entirely `.*` or `.+`
-      (with optional `^`/`$` anchors) matches everything and is almost certainly
-      a placeholder or copy-paste mistake.
-  - **Case flag conflict** - `CASE_INSENSITIVE` combined with a single-case
-      range like `[A-Z]` makes the explicit range redundant.
-  - **Ambiguous alternation** - alternatives in a quantified group where one is a
-      prefix of another, e.g. `(cat|catch)+`, cause catastrophic backtracking.
-  - **Chained wildcards** - three or more `.*` or `.+` in one pattern
-      force O(n^k) backtracking for near-miss inputs.
+  - **Invalid syntax**, such as `[a-Z]` or `(abc`. With a flags argument only an
+      illegal range is checked.
+  - **Nested quantifiers**, such as `(a+)+`.
+  - **Overly broad**: the whole pattern is `.*` or `.+`.
+  - **Case flag conflict**: `CASE_INSENSITIVE` with a single-case range.
+  - **Ambiguous alternation** in a repeated group, such as `(cat|catch)+`.
+  - **Chained wildcards**: three or more `.*` or `.+`.
 
 ```gosu
-// Noncompliant - invalid character range; throws PatternSyntaxException at runtime
+// Noncompliant
 Pattern.compile("[a-Z]")
-
-// Noncompliant - nested quantifiers; catastrophic backtracking on certain inputs
-Pattern.compile("(a+)+")
 Pattern.compile("(\\w+\\s*)+")
-
-// Noncompliant - overly broad; matches every possible string
 Pattern.compile(".*")
-
-// Noncompliant - ambiguous alternation; (cat|catch)+ backtracks exponentially
 Pattern.compile("(cat|catch)+")
 
 // Compliant
 Pattern.compile("[a-zA-Z]")
-Pattern.compile("a+")
 Pattern.compile("[a-z]+(?:\\s+[a-z]+)*")
 ```
 
@@ -4283,7 +4329,7 @@ methods silently calls `Pattern.compile()` internally every time they
 are invoked.
 
 The fix is to extract the compiled `Pattern` into a
-`private static final` field so it is created once when the class loads
+`private static final var` field so it is created once when the class loads
 and reused on every call.
 
 ### Flagged - Pattern.compile() inside a for-each loop
@@ -4296,7 +4342,7 @@ for (item in items) {
 
 ### Not flagged - pattern cached as a static field before the loop
 ```gosu
-private static final DIGITS = Pattern.compile("\\d+")  // compiled once
+private static final var DIGITS = Pattern.compile("\\d+")  // compiled once
 
 function process(items : List<String>) {
   for (item in items) {
@@ -4315,6 +4361,41 @@ function process(items : List<String>) {
       trivial single-character delimiters where the overhead is negligible and
       flagging would produce too much noise.
   - Handles for-each, while, and do-while loops.
+
+</details>
+<details>
+<summary>self-argument-call examples</summary>
+
+Flags a call that passes its own receiver as the argument, where the result is fixed or the
+call changes nothing useful: `x.equals(x)`, `list.addAll(list)`,
+`names.removeAll(names)`, `a.compareTo(a)`.
+
+```gosu
+// Noncompliant
+if (name.equals(name)) { ... }       // always true
+items.addAll(items)                  // a list: appends a copy of itself
+items.removeAll(items)               // empties the collection
+
+// Compliant
+if (name.equals(other)) { ... }
+items.addAll(moreItems)
+```
+
+It usually means a typo: the author meant a second variable. The checked calls are
+`equals`, `equalsIgnoreCase`, `compareTo` and `compareToIgnoreCase`;
+`containsAll`, `retainAll`, `removeAll` and `addAll` on a collection;
+`putAll` on a map; and the static `Objects.equals(a, a)`.
+
+The receiver and the argument must be the same plain variable (a local, a parameter or a
+field named directly). Anything with a call, an index or a property getter in it is not
+compared, because it may produce a different value each time. A call is reported only when the
+resolved method is the contract method: a class that declares its own `equals(Money)` or a
+collection subclass with its own `addAll(MyBag)` is not flagged, and neither is any call
+whose receiver type does not resolve.
+
+This rule is meant for production code. A unit test that checks the equals contract on
+purpose (`assertTrue(a.equals(a))`) is reported like any other call; suppress it with
+`@SuppressWarnings("gslint:self-argument-call")`.
 
 </details>
 <details>
@@ -4343,33 +4424,6 @@ class Counter {
   }
   function read() : int {
     return Counter.COUNT        // Compliant
-  }
-}
-```
-
-</details>
-<details>
-<summary>synchronized-override examples</summary>
-
-Flags Gosu methods that override a `synchronized` Java method without being
-synchronized themselves.
-
-A Java method declared `synchronized` establishes a thread-safety contract.
-When a Gosu override silently drops the synchronization, callers that rely on the
-Java method's contract can encounter data races and concurrency bugs.
-
-```gosu
-// Noncompliant - Java parent's append() is synchronized
-class MyBuffer extends StringBuffer {
-  override function append(s : String) : StringBuffer {
-    return super.append(s)
-  }
-}
-
-// Compliant - Gosu override preserves synchronization
-class MyBuffer extends StringBuffer {
-  synchronized override function append(s : String) : StringBuffer {
-    return super.append(s)
   }
 }
 ```
@@ -4426,13 +4480,16 @@ both of:
   - `allowedClasses` - comma-separated glob patterns matched against the enclosing class
       name (fully-qualified and simple name are both checked)
 
+A `*` matches any text, but the dot before it is literal: `com.example.config.*`
+covers subpackages only, not `com.example.config` itself.
+
 Optional:
 
   - `methods=getProperty,getenv` to restrict which System APIs are checked
       (default: both)
 
 ```gosu
-// Noncompliant when only com.example.config.* is allowed
+// Noncompliant with allowedPackages=com.example.config*
 package com.example.feature
 function loadFlag() : String {
   return System.getenv("FEATURE_FLAG")
@@ -4444,6 +4501,10 @@ function loadFlag() : String {
   return System.getenv("FEATURE_FLAG")
 }
 ```
+
+The `methods` key lists which `System` methods are restricted: `getProperty` and
+`getenv` by default, and `getProperties`, `setProperty` and `clearProperty`
+on request. A name that is not recognized is skipped with one warning.
 
 </details>
 <details>
@@ -4459,6 +4520,9 @@ pipelines) and restrict direct thread management to a single dedicated layer.
 This rule is disabled by default because threading primitives are legitimate
 in infrastructure and framework code. Enable it selectively for application-layer modules
 where direct thread management is an architectural violation.
+
+Subtypes match too, including your own classes that implement `Runnable` or
+`Callable`.
 
 ### Flagged
 ```gosu
@@ -4569,7 +4633,7 @@ var names = new String[]{"Alice", "Bob"}
 print(names.toString())
 
 // Noncompliant - prints opaque stream description
-print(names.stream().toString())
+print(Arrays.stream(names).toString())
 
 // Noncompliant - prints "Optional[Alice]" rather than the value
 print(maybeName.toString())
@@ -4579,6 +4643,35 @@ print(Arrays.toString(names))
 print(nameList)
 print(maybeName.orElse("unknown"))
 ```
+
+</details>
+<details>
+<summary>typeof-equality examples</summary>
+
+Flags `typeof x == Foo` and `typeof x != Foo`: an exact-runtime-type test where
+the author usually meant `typeis`.
+
+```gosu
+// Noncompliant: true only when x is exactly a Dog, false for a subclass of Dog
+if (typeof x == Dog) { ... }
+
+// Compliant: true for a Dog or any subtype, and x is narrowed to Dog inside the block
+if (x typeis Dog) { ... }
+```
+
+The two are not interchangeable: `typeof` matches the exact type only, `typeis`
+also matches subtypes. The message says which it is: for a final type (such as
+`String` or an enum) the tests agree; for any other type the finding asks whether the
+exact type is really intended. For `typeof x != Foo` the equivalent is the negation,
+`not (x typeis Foo)`, and the message names that form.
+
+This rule is off by default. Turn it on with `--enable-rules typeof-equality`.
+
+Not flagged: `typeof a == typeof b`, a comparison with something that is not a type
+literal, a primitive type such as `int` or `void` (Gosu does not allow
+`typeis` with a primitive, so there is nothing to suggest), a type literal that does not resolve, any `typeof` test inside an instance
+`equals(Object)` (where an exact-class check is the standard guard), and
+`x.Class == Foo` or `getClass()` comparisons (a Java idiom with legitimate uses).
 
 </details>
 <details>
@@ -4614,10 +4707,11 @@ LOG.info("server started")            // OK: info/warn/error not guarded
 
   - `allowCheapArgs` (boolean, default `false`) - when `true`,
       unguarded debug/trace calls whose arguments are all "cheap" (string/numeric/boolean
-      literals, feature literals, local variables of primitive or String type,
-      concatenation of cheap values, or template strings with only cheap interpolations)
-      are not flagged. Property accesses and method calls are always considered
-      expensive.
+      and null literals, feature literals, variables, parameters and fields of primitive, wrapper
+      or String type or of a type that does not resolve, concatenation of cheap values, or
+      template strings with only cheap interpolations)
+      are not flagged. Property accesses, with or without a receiver, and method calls
+      are always considered expensive.
   - `cheapTypes` (comma-separated, default empty) - additional fully-qualified
       type names to treat as cheap when `allowCheapArgs` is enabled. Useful for
       structured logging where arguments like `Map` or `List` are passed by
@@ -4626,10 +4720,29 @@ LOG.info("server started")            // OK: info/warn/error not guarded
 
 Usage: `--rule-config unguarded-log-call:allowCheapArgs=true,cheapTypes=java.util.Map`
 
-### Known limitation
+### Recognized guards
 
-Compound guard conditions such as `if (cond && log.isDebugEnabled())` are not
-recognized - the call inside will be reported as unguarded (false positive).
+  - The whole condition: `if (log.isDebugEnabled()) { ... }`.
+  - Part of an `&&` chain: `if (log.DebugEnabled && x != null) { ... }`.
+      An `||` chain is not a guard.
+  - An early exit: `if (not log.DebugEnabled) { return }` (or `throw`) guards the
+      statements that follow it in the same block.
+  - A cached flag, in any of those three places: a `final` field of the same class set from
+      a `final` static logger, as in
+      `private static final var DEBUG : boolean = LOG.DebugEnabled`. If either one is not
+      `final` the call is still reported, and the message says so. The flag keeps the level
+      it had when the class was initialized.
+
+The check must be on the logger the call uses: `if (other.DebugEnabled) { log.debug(..) }`
+is reported, and a local copy of a logger counts as another logger. A check of either level counts
+for both `debug()` and `trace()`. In the `&&` and early-exit forms, assigning to
+the logger ends the guard, and a call inside a lambda or anonymous class is not guarded.
+
+Not recognized: a ternary condition, a `continue` or `break` early exit, a flag held
+in a local or instance field or declared by another class, and other spellings such as
+`isDebugOn()`.
+
+Custom rules can reuse this analysis through `GuardAnalysis`.
 
 </details>
 <details>
@@ -4645,7 +4758,7 @@ concurrent access.
 Prefer one of:
 
   - Instance-level (non-static) formatters - one per object or created on demand.
-  - `ThreadLocal` if a static field is truly required.
+  - `ThreadLocal<SimpleDateFormat>` if a static field is truly required.
   - `java.time.format.DateTimeFormatter` - immutable and thread-safe by design.
 
 ```gosu
@@ -4667,36 +4780,45 @@ static var _fmt : DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 <details>
 <summary>xxe-unsafe-factory examples</summary>
 
-Flags `DocumentBuilderFactory.newInstance()` calls that are not protected by
-`setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)`.
-
-By default, `DocumentBuilderFactory` allows XML external entity (XXE) processing.
-An attacker who controls XML input can use XXE to:
-
-  - Read arbitrary files on the server (e.g. `/etc/passwd`)
-  - Perform server-side request forgery (SSRF)
-  - Cause denial of service via "billion laughs" entity expansion
-
-The fix is to enable secure processing on the factory before creating the builder:
+Flags XML factories that are not hardened against XML external entity (XXE) attacks:
+`DocumentBuilderFactory`, `SAXParserFactory`, `XMLInputFactory`,
+`TransformerFactory` and `SchemaFactory`. By default they resolve external entities, so
+hostile XML can read server files, make server-side requests or exhaust memory.
 
 ```gosu
 // Noncompliant - XXE enabled by default
 var factory = DocumentBuilderFactory.newInstance()
 var builder = factory.newDocumentBuilder()
-var doc = builder.parse(inputStream)
 
 // Compliant - secure processing disables external entities
 var factory = DocumentBuilderFactory.newInstance()
 factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
 var builder = factory.newDocumentBuilder()
-var doc = builder.parse(inputStream)
 ```
+
+Hardening is checked by exact name and value, so `setFeature(FEATURE_SECURE_PROCESSING, false)`
+hardens nothing. Accepted calls:
+
+  - `DocumentBuilderFactory`: `setFeature(FEATURE_SECURE_PROCESSING, true)` or
+      `setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)`
+  - `SAXParserFactory`: either of the above, or both `external-general-entities` and
+      `external-parameter-entities` set to `false`
+  - `XMLInputFactory`: `setProperty(IS_SUPPORTING_EXTERNAL_ENTITIES, false)`,
+      `setProperty(SUPPORT_DTD, false)` or `setProperty(ACCESS_EXTERNAL_DTD, "")`
+  - `TransformerFactory`: `setFeature(FEATURE_SECURE_PROCESSING, true)`, or both
+      `setAttribute(ACCESS_EXTERNAL_DTD, "")` and `setAttribute(ACCESS_EXTERNAL_STYLESHEET, "")`
+  - `SchemaFactory`: `setFeature(FEATURE_SECURE_PROCESSING, true)`, or both
+      `setProperty(ACCESS_EXTERNAL_DTD, "")` and `setProperty(ACCESS_EXTERNAL_SCHEMA, "")`
+
+A feature name or value that is not a constant gets the benefit of the doubt. A factory in a
+field by a function must be hardened in that function. A factory created in a field initializer is
+accepted when any constructor or function of the class hardens that field.
 
 </details>
 <details>
 <summary>zip-slip examples</summary>
 
-Flags use of `ZipEntry.getName()` as a file path component without canonicalization,
+Flags use of `ZipEntry.getName()` (or `entry.Name`) as a file path component without canonicalization,
 which allows directory traversal (zip-slip) attacks via crafted archive paths.
 
 When a ZIP archive is extracted naively, an attacker can embed an entry with a name
@@ -4705,6 +4827,25 @@ or `Paths.get(outputDir, name)`, the resulting path escapes the intended extract
 directory. The fix is to canonicalize the destination and verify it still starts with
 the output directory.
 
+The rule is silent when `startsWith` is called on a canonicalized path built from the
+entry name, directly or through local variables (`getCanonicalPath`, `getCanonicalFile`,
+`normalize` or `toRealPath`). The sinks are `new File` and `Paths.get`.
+
+A guard counts for the entry whose path it tests, so a second entry needs its own. The tested
+value must be the canonical path itself; only a trailing separator may be appended to it.
+
+The rule accepts any `startsWith` on the canonical path and does not look at the other side. A
+string prefix test without a trailing separator lets `../pets-backup/x` out of `/srv/pets`, so
+end the directory with `File.separator`, or compare `Path` objects, which test whole path
+components.
+
+This is a best-effort heuristic, not a complete analysis. It follows local variables and a few steps
+that keep a path intact inside one function, so a clean result is not a security guarantee: a guard in
+another method, or a path built in a way the rule does not follow, can hide or invent a finding.
+
+A function gets one finding, on the first sink the entry name reaches. When the flow cannot be
+traced, each read of the name is reported instead.
+
 ```gosu
 // Noncompliant - path traversal if name contains "../"
 function extractFail(outputDir : File, entry : ZipEntry) : File {
@@ -4712,11 +4853,11 @@ function extractFail(outputDir : File, entry : ZipEntry) : File {
   return new File(outputDir, name)
 }
 
-// Compliant - canonical path verified before use
+// Compliant - canonical path verified before use, up to a directory boundary
 function extractPass(outputDir : File, entry : ZipEntry) : File {
   var name = entry.getName()
   var dest = new File(outputDir, name)
-  if (!dest.getCanonicalPath().startsWith(outputDir.getCanonicalPath())) {
+  if (!dest.getCanonicalPath().startsWith(outputDir.getCanonicalPath() + File.separator)) {
     throw new IOException("Zip slip attack detected")
   }
   return dest
@@ -4775,41 +4916,27 @@ Flags bidirectional control characters, invisible characters, odd line breaks an
 characters in Gosu source - the characters that make code display differently from how
 it compiles ("Trojan Source").
 
-**Why it matters.** Bidirectional (bidi) controls change the order in which an editor,
-diff view or review page shows text without changing the order the compiler reads it, so an
-`if` check can look like part of a comment (or the reverse). Zero-width characters make
-two names that look identical different to the compiler. U+2028, U+2029 and U+0085 start a new
-line in some viewers, but Gosu ends a line only at a newline. Raw control characters such as
-backspace or ESC act on a terminal when the file is shown with `cat` or `git diff`.
-
-**Gosu is looser than Java here.** The Gosu tokenizer treats every character at or above
-U+0100 as part of a word, so an invisible character in code silently becomes part of an
-identifier. Control characters below U+0020 count as whitespace in code, and the C1 controls
-U+0080 to U+009F are a parse error.
+**Why it matters.** Bidirectional (bidi) controls change the order in which an editor or
+review page shows text without changing what the compiler reads. Zero-width characters make two
+names that look identical different. Some line-break and control characters act on a viewer or
+terminal but not on the compiler. Gosu is looser than Java here: an invisible character in code
+silently becomes part of an identifier.
 
 **Character sets.** Each character belongs to one tier; the first matching tier wins.
 
   - **Bidi** - U+202A-U+202E and U+2066-U+2069. Flagged everywhere.
   - **Line breaks** - U+2028, U+2029, U+0085. Flagged everywhere.
-  - **Control** - C0 and C1 controls except tab and newline, plus DEL. Flagged everywhere.
-      A form feed (U+000C), once used as a page break in old files, is flagged too.
+  - **Control** - C0 and C1 controls except tab and newline, plus DEL (form feed included).
+      Flagged everywhere.
   - **Joiners and marks** - ZWNJ, ZWJ, LRM, RLM and the Arabic letter mark. Flagged in code
       and comments; allowed in strings by default because Persian, Indic and emoji text need them.
-  - **Invisible** - every other Unicode Default_Ignorable_Code_Point (zero-width space, BOM,
-      soft hyphen, Hangul fillers, variation selectors, tag characters, ...). Flagged in code and
-      comments; flagged in strings unless listed in `allowInStrings`.
-  - **Odd spaces** - no-break space and the other look-alike spaces. Flagged in code only,
-      where Gosu treats them as part of a name; fine in comments and strings.
+  - **Invisible** - every other default-ignorable character (zero-width space, BOM, soft
+      hyphen, variation selectors, tag characters, ...). Flagged in code and comments, and in
+      strings unless listed in `allowInStrings`.
+  - **Odd spaces** - no-break space and other look-alike spaces. Flagged in code only.
 
-Characters inside an embedded `${ }` expression count as code, so the string
-allowlist never applies there. Bidi, line-break and control characters cannot be allowlisted:
-every one has an escape form that keeps a string's value the same.
-
-One exception is built in: the England, Scotland and Wales flag emoji (a black flag, a tag
-spelling `gbeng`, `gbsct` or `gbwls`, and a cancel tag) are allowed in strings.
-Any other run of tag characters is flagged, since tags can spell a hidden message. Supplementary
-variation selectors (U+E0100 block, used for kanji glyph variants) are flagged in strings by
-default; add them to `allowInStrings` if your strings need them.
+An embedded `${ }` expression counts as code. In strings, the England, Scotland and Wales
+flag emoji are allowed; any other tag characters are flagged.
 
 ```gosu
 // Noncompliant - a zero-width space (U+200B) sits between "Ad" and "min", so this is a
@@ -4821,59 +4948,31 @@ var isAdmin = false
 var label = "a\u200Bb"
 ```
 
-Write a hidden character inside a string as an escape such as `\u200B`. A single
-escape holds one UTF-16 unit, so a code point of U+10000 or above needs two (a surrogate pair):
-`\uDB40\uDC67` is U+E0067.
+Write a hidden character inside a string as an escape such as `\u200B`; a code point of
+U+10000 or above needs two (a surrogate pair, `\uDB40\uDC67`). Each offending line gets one
+finding, and messages show characters as `U+XXXX` with their Unicode name, never raw.
 
-Each offending line gets one finding listing every distinct code point once, grouped by
-where it sits (code, comment, string literal). Messages show characters as `U+XXXX` and
-their Unicode name, never raw.
-
-Configuration: `--rule-config hidden-unicode:allowInStrings=default,00AD,E0100-E01EF` - a
-comma-separated list of hex code points allowed inside strings. An entry is a single code point
-(`00AD` or `U+00AD`), an inclusive range (`E0100-E01EF`), or `default`,
-which stands for the built-in list `200C,200D,200E,200F,061C,FE0E,FE0F` so you can add to
-it instead of retyping it. Without `default` the value replaces the built-in list, and an
-empty value allows nothing. It applies only to the joiner and invisible tiers.
+Configuration: `--rule-config hidden-unicode:allowInStrings=default,00AD,E0100-E01EF` -
+hex code points or ranges allowed inside strings. `default` stands for the built-in list
+`200C,200D,200E,200F,061C,FE0E,FE0F`; without it the value replaces that list, and an empty
+value allows nothing. It applies only to the joiner and invisible tiers; bidi, line-break and
+control characters cannot be allowed.
 
 Suppression: a class-level `@SuppressWarnings("gslint:hidden-unicode")` silences the
 file. A function-level annotation is not honored; use the baseline file instead.
 
-**Not flagged:** emoji and other visible non-ASCII text (including non-Latin identifiers);
-escape sequences written as plain visible text; U+FFFD from undecodable bytes; tab, newline
-and the CR of a CRLF pair; private-use characters; unassigned code points; the format characters
-Unicode keeps visible (U+0600-U+0605, U+06DD, U+070F, U+0890-U+0891, U+08E2, U+110BD, U+110CD and
-U+FFF9-U+FFFB); stacked combining marks.
+**Not flagged:** emoji and other visible non-ASCII text (including non-Latin identifiers),
+and escape sequences written as plain text.
 
-**Limits.** Which characters are invisible or bidi controls comes from Unicode's published
-properties (linked below); which of them are flagged in code, comments and strings, and the
-default allowlist, are gslint's own choices and may be wrong for some text. The comment and
-string detection is a lightweight scan, not the compiler's tokenizer. The rule does not detect
-look-alike letters from other scripts, and a clean result does not guarantee that the code
-displays the way it compiles.
-
-Not detected:
-
-  - Look-alike letters from other scripts (Cyrillic U+0430 vs Latin a), the "confusables" problem in UTS #39.
-  - Characters added after Unicode 18.0, unless they fall in a range Unicode already reserves as default-ignorable.
-  - Files gslint does not lint: properties files, XML, build scripts, Java sources.
-  - Up to two leading UTF-8 byte-order marks, which the file reader removes before the rule sees the text.
-  - An embedded expression whose opening dollar sign or brace is itself written as an escape,
-      when the expression body also contains escapes (a quote or comment marker written as an
-      escape): the scan reads the body as typed, so it can report a joiner as code that Gosu
-      reads as string text, or allow one that Gosu reads as comment text. Bidi, line-break and
-      control characters are flagged either way.
-  - Context edge cases from the lightweight scan: `.gst` template text is classified
-      as string context, a scriptlet is code, and a `%>` inside a string inside a
-      scriptlet is read as ordinary string text.
+**Limits.** The rule does not detect look-alike letters from other scripts (Cyrillic U+0430
+vs Latin a), and does not see files gslint does not lint (properties, XML, build scripts, Java).
+Which characters are flagged where is gslint's own choice. A clean result does not guarantee that
+the code displays the way it compiles.
 
 References:
 
-  - Unicode Bidirectional Algorithm (UAX #9), for the bidi tier: https://www.unicode.org/reports/tr9/
-  - Unicode Security Mechanisms (UTS #39), guidance on invisible and confusable characters: https://www.unicode.org/reports/tr39/
-  - Unicode Line Breaking Algorithm (UAX #14), which classes U+2028, U+2029 and U+0085 as mandatory breaks: https://www.unicode.org/reports/tr14/
-  - Default_Ignorable_Code_Point data (invisible tier): https://www.unicode.org/Public/18.0.0/ucd/DerivedCoreProperties.txt
-  - Bidi_Control data (bidi tier): https://www.unicode.org/Public/18.0.0/ucd/PropList.txt
+  - Unicode Bidirectional Algorithm: https://www.unicode.org/reports/tr9/
+  - Unicode Security Mechanisms: https://www.unicode.org/reports/tr39/
 
 </details>
 <details>
@@ -4881,8 +4980,11 @@ References:
 
 Detects unsanitized HTTP request values that flow to log calls, enabling log injection attacks.
 
-Uses intra-procedural taint analysis: HttpServletRequest.getHeader() and
-HttpServletRequest.getParameter() are taint sources. The engine tracks taint through
+Uses intra-procedural taint analysis. The taint sources are the `HttpServletRequest`
+(javax or jakarta) `getHeader`, `getParameter`, `getParameterValues`,
+`getQueryString`, `getRequestURI` and `getPathInfo`, in method or property
+form; when the request type does not resolve, a receiver whose name contains "request" counts.
+The engine tracks taint through
 local variables, assignments, string builders, and format operations before flagging
 dangerous logger calls.
 
@@ -4909,7 +5011,7 @@ function handleRequest(request : HttpServletRequest) {
 
 // Noncompliant - request value flows through String.format
 function handleRequest(request : HttpServletRequest) {
-  var msg = String.format("IP=%s", request.getHeader("X-Forwarded-For"))
+  var msg = String.format("IP=%s", {request.getHeader("X-Forwarded-For")})
   LOG.warn(msg)
 }
 
@@ -4923,18 +5025,10 @@ function handleRequest(request : HttpServletRequest) {
 <details>
 <summary>path-traversal examples</summary>
 
-Detects function parameters that flow to file-system operations without proper validation.
-
-Uses intra-procedural taint analysis: parameters are treated as untrusted sources,
-and the engine tracks taint through local variables, assignments, and collection access
-before flagging the dangerous file-operation sink.
-
-Path traversal (directory traversal) occurs when unsanitized path components reach
-file-system operations, allowing attackers to access files outside the intended directory
-(e.g. using ".." sequences).
-
-This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
-or complete taint-tracking engine, and a clean result here is not a security guarantee.
+Flags function parameters that reach file-system operations without validation, which can let a
+caller use ".." sequences to reach files outside the intended directory. This is best-effort taint
+analysis within one function: it catches direct flows, and a clean result is not a security
+guarantee.
 
 ```gosu
 // Noncompliant - parameter flows directly to File constructor
@@ -4963,32 +5057,14 @@ function download(filename : String) {
 }
 ```
 
-The annotation declares that `validatePath` clears taint for every taint-backed
-rule; add a `:path-traversal` suffix (`"gslint:sanitizes:path-traversal"`) to
-scope it to this rule alone. See `org.gslint.parser.taint.SanitizerAnnotationChecker`.
+The annotation clears taint for every taint-based rule; use
+`"gslint:sanitizes:path-traversal"` to limit it to this rule. Sanitizing the result, as in
+`new File(filename).getCanonicalPath()`, does not help: the raw value already built the
+`File`.
 
-A different fix that looks similar but does not work: sanitizing on the way
-out of a file object, e.g. `new File(filename).getCanonicalPath()`. That
-does not help, because the raw, unvalidated `filename` was already used to construct
-the `File` one line earlier - the damage (if any) is already done by the time you
-canonicalize. This rule flags that construction, and reports it even when the surrounding
-call is a recognized sanitizer.
-
-Known limitation: `Paths.get(...)` behind a `dynamic.Dynamic` receiver
-
-When the receiver type is erased to `dynamic.Dynamic`, the conservative
-dynamic-bypass branch in the taint engine fires only for method names this rule lists as
-dynamic-sink candidates. The set is restricted to `java.nio.file.Files` static sinks
-(e.g. `newInputStream`, `readAllBytes`, `write`, `copy`, `move`,
-`delete`). The bare name `get` is intentionally excluded, because
-`Map.get`, `List.get`, and many domain APIs all expose a `get(...)` method;
-including it would produce a high-volume false-positive on every benign dynamic-bag lookup.
-
-Consequence: a tainted argument flowing into `paths.get(userInput)` where
-`paths` is typed `dynamic.Dynamic` will not be flagged by this
-rule, even though it could be a real `Paths.get` sink. To audit such code, declare the
-receiver with its real type (`Paths`) so static dispatch can resolve the call, or run
-the `dynamic-receiver` lint rule separately to surface the dynamic declaration itself.
+**Known limitation:** on a receiver declared `dynamic.Dynamic`, only the
+`java.nio.file.Files` method names are sinks, so `paths.get(userInput)` is not flagged.
+The `dynamic-receiver` rule finds such declarations.
 
 </details>
 <details>
@@ -4999,6 +5075,11 @@ Detects function parameters that flow to JDBC methods without proper parameteriz
 Uses intra-procedural taint analysis: parameters are treated as untrusted sources,
 and the engine tracks taint through local variables, assignments, string concatenation,
 and format operations before flagging the dangerous sink call.
+
+The sinks are `execute`, `executeQuery`, `executeUpdate`, `executeLargeUpdate`
+and `addBatch` called with a SQL string on a `Statement`, and `prepareStatement` and
+`prepareCall` on a `Connection`. A call with no SQL argument, such as
+`PreparedStatement.addBatch()`, is not a sink.
 
 SQL injection occurs when unsanitized data becomes part of a SQL command string,
 allowing attackers to alter the query structure or bypass access controls.
@@ -5039,10 +5120,10 @@ function getUser(id : int) {
 | `call-in-expansion` | Flags direct function calls inside ${} template expressions. |
 | `comment-density` | Flags source files whose comment-to-code ratio falls below the configured  *(disabled by default - activate with `--enable-rules comment-density`)* |
 | `constant-naming` | Flags constants not using UPPER_CASE naming convention. |
-| `constructor-order` | Flags constructors that are not ordered from most-specific to least-specific parameters. |
+| `constructor-order` | Flags constructors that come after a method, or are split up by methods. |
 | `embedded-tab` | Flags string literals containing a literal tab character (use \t instead). |
 | `enhancement-modifies-state` | Flags enhancement methods that mutate the enhanced type's fields via this.field = ... *(disabled by default - activate with `--enable-rules enhancement-modifies-state`)* |
-| `excessive-newlines` | Flags excessive consecutive blank lines in code (default threshold: 2). |
+| `excessive-newlines` | Flags excessive consecutive blank lines in code (default threshold: 3). |
 | `field-order` | Flags field declarations that appear after constructors or methods. |
 | `file-header` | Checks that every source file has a comment header (// or /* */)  *(disabled by default - activate with `--enable-rules file-header`)* |
 | `foreach-index-math` | Flags manual counter variables incremented inside for-each loops - use the built-in 'index' clause instead. |
@@ -5062,7 +5143,7 @@ function getUser(id : int) {
 | `property-getter-parens` | Flags 'property get X : T { ... }' getters, whose bodies static analysis cannot see; use 'property get X() : T'. *(disabled by default - activate with `--enable-rules property-getter-parens`)* |
 | `property-vs-method` | Flags trivial properties that should use Gosu's 'var X : T' shorthand. |
 | `redundant-cast` | Flags a cast that cannot change anything: 'x as T' where x already has type T, or a widening cast whose target type is already fixed. Disabled by default. *(disabled by default - activate with `--enable-rules redundant-cast`)* |
-| `regex-simplifiable` | Flags str.matches() or str.replaceAll() where a built-in String method (equals, contains, startsWith, endsWith, replace) would be clearer and safer. |
+| `regex-simplifiable` | Flags str.matches() or str.replaceAll() with a literal pattern, where a built-in String method (equals, replace) would be clearer and safer. |
 | `stack-trace-in-template` | Flags Throwable.getStackTrace() / .StackTrace reads inside ${} - the array stringifies to garbage; pass the throwable to the logger instead. |
 | `string-plus-in-expansion` | Flags string concatenation (+) with a string literal inside ${} template expressions. |
 | `this-consistency` | Flags inconsistent use of 'this' qualifier on member access within a class. |
@@ -5072,13 +5153,17 @@ function getUser(id : int) {
 <details>
 <summary>ambiguous-call-args examples</summary>
 
-Flags call sites where 2 or more arguments are boolean or null literals,
+Flags call sites where 3 or more arguments (configurable) are boolean or null literals,
 making the call hard to read without knowing the function signature.
 
 Example of the pattern this rule detects:
 ```gosu
 someMethod(true, false, null, false, true)  // what do these mean?
 ```
+
+Only positional literals count. A literal that is already passed by name (`:debug = false`)
+is readable, so it is ignored: a fully named call is never reported, and a partly named call is
+reported only when its remaining positional literals reach the threshold.
 
 The preferred Gosu style is named parameters at the call site:
 ```gosu
@@ -5087,60 +5172,36 @@ someMethod(:enableLogging = true, :debug = false,
            :summarizeTiming = true)
 ```
 
-When the method descriptor resolves (Gosu-defined methods), the violation
-message includes the ambiguous parameter names to make the fix obvious.
-For Java library calls the message falls back to a generic suggestion.
+For a qualified call to a Gosu method (`this.`, `obj.`, `Type.`), the
+violation message includes the ambiguous parameter names. Constructor calls are not checked.
+A call to a Java method is not reported: Gosu rejects named arguments there ("Parameter not
+found"), so the suggested fix would not compile. When the callee cannot be resolved at all,
+the message falls back to a generic suggestion.
 
 The threshold is configurable via `--rule-config ambiguous-call-args:minAmbiguousArgs=N`
 (default: 3). Setting it to 1 flags even single-boolean calls like `setEnabled(true)`.
-
-CLI token: `ambiguous-call-args`
 
 </details>
 <details>
 <summary>anonymous-class examples</summary>
 
-Flags Java-style anonymous class instantiations (`new IFoo() { ... }`) when the target
-type is a SAM (Single Abstract Method) interface, and suggests using a Gosu block expression
-(`\ args -> { body }`) instead.
+Flags anonymous classes (`new IFoo() { ... }`) on a single-method interface such as
+`Runnable` or `Callable`, where a Gosu block (`\ args -> body`) works instead.
+Abstract classes and interfaces with more than one method are not flagged.
 
-A SAM interface is one with exactly one method to implement, such as `Runnable`
-(`run()`) or `Callable` (`call()`); that single method is what a block supplies.
+Known limitation: a body that declares fields or refers to `this` is still flagged; suppress
+it with `@SuppressWarnings`.
 
-Gosu blocks are automatically matched to SAM interfaces by the compiler, making them the
-idiomatic Gosu substitute for the Java anonymous-class pattern. This rule only fires when a
-mechanical substitution is possible - it stays silent when the block form cannot apply:
-
-  - **Abstract class target:** `new AbstractFoo() { ... }` - Gosu blocks implement
-      interfaces only; extending an abstract class requires the anonymous-class form.
-  - **Multi-method interface:** Gosu blocks implement exactly one method; if the interface
-      declares more than one non-`Object` method, a block cannot replace it.
-
-Known limitation: this rule cannot detect whether the anonymous class body declares fields
-or requires `this`-references (e.g. for recursive callbacks). In those rare cases the
-suggestion in the violation message does not apply; suppress with `@SuppressWarnings`.
-### Flagged
 ```gosu
-var r = new Runnable() {          // SAM interface: one abstract method
+// Noncompliant
+var r = new Runnable() {
   override function run() {
     print("doing work")
   }
 }
-```
 
-### Not flagged
-```gosu
-var r : Runnable = \ -> print("doing work")   // already a block
-
-// Abstract class, not an interface: a block cannot replace it
-static var _fmt : ThreadLocal<SimpleDateFormat> = new ThreadLocal<SimpleDateFormat>() {
-  override function initialValue() : SimpleDateFormat {
-    return new SimpleDateFormat("yyyy-MM-dd")
-  }
-}
-
-// Iterator has several methods (hasNext, next, remove): one block cannot implement them all
-var it = new Iterator<String>() { ... }
+// Compliant
+var r : Runnable = \ -> print("doing work")
 ```
 
 </details>
@@ -5151,9 +5212,15 @@ Flags lambda/block expressions with declared parameters that are never reference
 in the body.
 
 A block parameter that goes unused is misleading - it implies the body depends
-on each element when it does not. The cleaner form omits the parameter entirely
-or uses a method reference. The smell also suggests a potential logic error where
+on each element when it does not. The smell also suggests a potential logic error where
 the developer forgot to use the value.
+
+The parameter usually cannot simply be dropped: the method the block is passed to fixes
+the block's signature, so `\ -> ...` where a one-parameter block is expected does not
+compile. When the value is not needed, name the parameter with underscores only
+(`\ _ -> ...`); such a name is never reported. A second unused parameter of the same
+block needs a different spelling (`\ _, __ -> ...`), because `_` may appear only
+once per block.
 
 ```gosu
 // BAD - `item` is declared but never used
@@ -5161,13 +5228,15 @@ var names = customers.map(\ item -> "Unknown")
 
 // GOOD - parameter is actually used
 var names = customers.map(\ item -> item.Name)
+
+// GOOD - the value is deliberately ignored
+var labels = customers.map(\ _ -> "Unknown")
 ```
 
 Configurable via `--rule-config block-parameter-ignored:allowTypes=Type1,Type2.method`:
 
-  - `Type` - suppress for any method call on that receiver type (matched by
-      resolved type identity - an FQN matches exactly or by subtype, a bare simple
-      name matches the resolved type's relative name exactly)
+  - `Type` - suppress for any method call on that receiver type, given as a simple
+      name (an entry containing a dot is read as `Type.method`)
   - `Type.method` - suppress only for that specific method
 
 Unresolved receivers never match an `allowTypes` entry - the suppression is
@@ -5214,30 +5283,27 @@ This rule applies to class-level variables that are declared both `static` and `
 
 ### Flagged - constant not in UPPER_SNAKE_CASE
 ```gosu
-public static final int maxRetries = 3           // Noncompliant - should be MAX_RETRIES
-private static final String appVersion = "1.0"   // Noncompliant - should be APP_VERSION
-static final double piValue = 3.14               // Noncompliant - should be PI_VALUE
+public static final var maxRetries : int = 3           // Noncompliant - should be MAX_RETRIES
+private static final var appVersion : String = "1.0"   // Noncompliant - should be APP_VERSION
+static final var piValue : double = 3.14               // Noncompliant - should be PI_VALUE
 ```
 
 ### Not flagged - correct UPPER_SNAKE_CASE
 ```gosu
-public static final int MAX_RETRIES = 3
-private static final String APP_VERSION = "1.0"
-static final double PI_VALUE = 3.14
+public static final var MAX_RETRIES : int = 3
+private static final var APP_VERSION : String = "1.0"
+static final var PI_VALUE : double = 3.14
 ```
+
+### Not flagged - serialVersionUID
+
+`serialVersionUID` is not reported: Java serialization requires that exact name.
 
 ### Not flagged - not a constant (not static final)
 ```gosu
-public final String title = "Title"              // OK - not static
-public static String appName = "App"             // OK - not final
+public final var title : String = "Title"        // OK - not static
+public static var appName : String = "App"       // OK - not final
 private var _value : int = 0                     // OK - neither static nor final
-```
-
-Usage:
-```gosu
-ConstantNamingRule checker = new ConstantNamingRule();
-var result = checker.processFile(gsFile).getVariableResults();
-result.getViolations().forEach(v -> System.out.println(v.getSummary()));
 ```
 
 </details>
@@ -5250,10 +5316,6 @@ A literal tab embedded inside a quoted string is almost always accidental - intr
 by copy-pasting from a terminal, spreadsheet, or rich text editor. It is invisible in
 most editors and indistinguishable from the intentional escape sequence `\t` without
 careful inspection. Replace it with the explicit `\t` escape to make the intent clear.
-
-Detection works at the raw source level because the Gosu AST normalises both
-`"\t"` (escape sequence) and an embedded tab to the same string value,
-making them indistinguishable via the parsed tree.
 
 ```gosu
 // Noncompliant - literal tab between "hello" and "world"
@@ -5290,11 +5352,13 @@ function foo() {
 
 
 
+
   doSomethingElse()  // ← four blank lines between statements
 }
 
 function bar() {
   doSomething()
+
 
 
 
@@ -5320,6 +5384,12 @@ Gosu's `for (item in collection index i)` syntax provides a built-in,
 zero-based index variable. Maintaining a separate counter is redundant boilerplate
 that can drift from the real index if `continue` or other control flow is used,
 and it signals unfamiliarity with the language.
+
+Only a counter that is the real index is reported: it steps by exactly 1, no
+`continue` of the loop runs before the increment, and it is not declared outside a
+loop that encloses the for-each (that counter keeps counting across the outer rounds). A counter
+incremented before its first use (so 1-based) is reported too, with a note that `index`
+starts at 0.
 
 ```gosu
 // BAD - manually tracking an index that Gosu's `index` clause provides for free
@@ -5363,11 +5433,6 @@ No particular indentation width is mandated - the rule only detects internal
 inconsistency within a single block. Each nested block (inside an `if`,
 `for`, `while`, etc.) is evaluated independently.
 
-Statement positions are resolved by source offset rather than AST line
-number, because Gosu's reported line number can misfire on compound statements
-(for/if/while/try), returning a line inside the statement body instead of the
-opening keyword line.
-
 ### Flagged - one statement out of alignment
 ```gosu
 function process() {
@@ -5388,7 +5453,7 @@ function process() {
 ```
 
 Blocks with fewer than three non-blank statements are not checked - too few
-peers to establish a reliable majority.
+peers to establish a reliable majority. Change that with the `minStatements` config key.
 
 </details>
 <details>
@@ -5527,8 +5592,7 @@ package myapp.core          // Compliant
 <details>
 <summary>property-getter-parens examples</summary>
 
-Flags explicit property getters written without parentheses, {@code property get Name : T
-{ ... }}, and asks for the equivalent `property get Name() : T { ... }`.
+Flags explicit property getters written without parentheses, `property get Name : T { ... }`, and asks for the equivalent `property get Name() : T { ... }`.
 
 Both forms compile to the same property, but Gosu does not keep the body of the
 paren-less form in its syntax tree. Lint rules, the `complexity` metrics, and the
@@ -5569,23 +5633,8 @@ Detects trivial properties that simply wrap a backing field with no added logic.
 A property whose getter returns a backing field and whose setter assigns to it
 with no validation, transformation, or access-control logic adds no value beyond
 the field itself. The backing field could be exposed as public, or Gosu's
-`var X : T` shorthand could be used, which auto-generates equivalent getters
-and setters. The boilerplate obscures intent and doubles the maintenance surface.
-
-### How getter triviality is determined
-
-The Gosu parser has two paths for `property get` declarations:
-
-  - **New syntax** (`property get Name : Type`) - no parentheses after the name.
-      The parser calls `parseNewPropertyDecl()`, which creates a
-      `VarPropertyGetFunctionSymbol` backed by a `SyntheticFunctionStatement`.
-      The body is opaque and must be inspected to determine triviality: with
-      `--try-harder`, the body is re-parsed via `GetterBodyParser`; otherwise
-      a source-text regex is used as a fast-path fallback.
-  - **Old syntax** (`property get Name() : Type`) - parentheses present.
-      The parser falls through to the regular `FunctionStatement` path with
-      `eatStatementBlock()`, producing a real parsed body accessible via
-      `getDeclFunctionStmt()`. Must be inspected for complexity.
+`var _x : T as X` shorthand could be used, which creates the property.
+A getter without a setter is flagged too; use `var _x : T as readonly X` for it. The boilerplate obscures intent and doubles the maintenance surface.
 
 ### Flagged - Trivial property wrapper
 ```gosu
@@ -5611,7 +5660,8 @@ property set Name(v : String) {
 }
 ```
 
-Not flagged either: getters that return another property instead of a backing field,
+Not flagged either: a setter that is less visible than its getter (a `private` setter on
+a public property), getters that return another property instead of a backing field,
 and `override` getters (they implement an inherited contract, and the shorthand
 cannot be marked `override`).
 
@@ -5632,8 +5682,8 @@ Casting to a supertype is only flagged where the result type is already fixed: a
 type. Elsewhere such a cast can matter, so it is left alone:
 
   - as a call argument it can choose which overload runs (`describe(list as Object)`);
-  - in `var v = list as List` it decides the type of `v`;
-  - as a receiver, `(list as List).size()` views the object through that type,
+  - in `var v = list as List<String>` it decides the type of `v`;
+  - as a receiver, `(list as List<String>).size()` views the object through that type,
       which also decides which enhancement methods are visible.
 
 Casts of number literals (`1.0 as float`), narrowing, conversions, boxing and unboxing,
@@ -5665,65 +5715,29 @@ function pick(list : ArrayList<String>) : String {
 <details>
 <summary>regex-simplifiable examples</summary>
 
-Flags `str.matches()` and `str.replaceAll()` calls where a
-simpler built-in `String` method would express the same intent more
-clearly - and in the case of `replaceAll`, more safely.
+Flags `str.matches()` and `str.replaceAll()` calls where a plain `String` method
+says the same thing more clearly and, for `replaceAll`, more safely.
 
-### Background: String.matches() anchors implicitly
+  - `s.matches("literal")` (no metacharacters): use `"literal".equals(s)`.
+  - `s.replaceAll(pattern, text)` with no metacharacters in the pattern: use
+      `replace()`. The replacement must be a literal without `$` or `\`, which
+      `replaceAll` treats specially.
 
-`String.matches(regex)` behaves like
-`Pattern.matches(regex, str)`, which requires the regex to match the
-entire string. This means:
+`matches("abc.*")`, `matches(".*abc.*")` and `matches(".*abc")` are not
+reported: `.` does not match a line break, so `startsWith`, `contains` and
+`endsWith` can give a different result. `split()`, `replaceFirst()` and anchored
+patterns such as `"^hello$"` are not checked.
 
-  - `s.matches("hello")` is exactly equivalent to
-      `"hello".equals(s)`.
-  - `s.matches(".*hello.*")` is equivalent to
-      `s.contains("hello")`.
-  - `s.matches("hello.*")` is equivalent to
-      `s.startsWith("hello")`.
-  - `s.matches(".*hello")` is equivalent to
-      `s.endsWith("hello")`.
-
-The plain `String` methods are faster (no regex engine), clearer in
-intent, and harder to misread.
-
-### replaceAll with a literal pattern is a common bug
-
-`str.replaceAll(".", "x")` replaces every character because
-`.` is a regex metacharacter. The developer almost certainly meant
-`str.replace(".", "x")`, which treats the first argument as a literal
-string. This rule flags any `replaceAll` call whose pattern argument
-contains no regex metacharacters, suggesting `replace()` instead.
-
-### Patterns checked for matches()
-
-  - `s.matches("literal")` - no metacharacters → `"literal".equals(s)`
-  - `s.matches(".*literal.*")` - literal middle → `s.contains("literal")`
-  - `s.matches("literal.*")` - literal prefix → `s.startsWith("literal")`
-  - `s.matches(".*literal")` - literal suffix → `s.endsWith("literal")`
-
-### Not checked
-
-  - `split()` - semantics differ from indexOf/contains in important ways.
-  - `replaceFirst()` - simpler replacement (no simple String equivalent).
-  - Anchored literal patterns like `"^hello$"` - marginal benefit and
-      requires anchor stripping to detect.
-
-### Flagged
 ```gosu
-s.matches("hello")               // use "hello".equals(s)
-s.matches(".*foo.*")             // use s.contains("foo")
-s.matches("foo.*")               // use s.startsWith("foo")
-s.matches(".*bar")               // use s.endsWith("bar")
-s.replaceAll("hello", "world")   // use s.replace("hello", "world")
-```
+// Noncompliant
+s.matches("hello")
+s.replaceAll("hello", "world")
 
-### Not flagged
-```gosu
-s.matches("[0-9]+")              // real regex: character class
-s.matches("foo|bar")             // real regex: alternation
-s.replaceAll("[ ]+", " ")        // real regex: run of spaces
-s.replaceAll(".", "x")           // "." is a metacharacter, so regex semantics may be intended
+// Compliant
+s.matches("[0-9]+")              // real regex
+s.matches(".*foo.*")             // not the same as contains("foo")
+s.replaceAll("-", "$0")          // "$0" is a group reference
+s.replaceAll(".", "x")           // "." is a metacharacter
 ```
 
 </details>
@@ -5776,8 +5790,8 @@ Flags inconsistent use of the `this.` qualifier on member access within a class.
 
 A class should use either `this.field` / `this.method()` throughout, or
 bare `field` / `method()` throughout. Mixing the two styles within the same
-class is a violation. The rule takes a majority vote across all instance methods and
-constructors: accesses that use the minority style are flagged.
+class is a violation. The rule takes a majority vote across all instance methods (constructors
+are not counted): accesses that use the minority style are flagged.
 
 ### Flagged - majority is bare, minority is this-qualified
 ```gosu
@@ -5808,7 +5822,8 @@ class Example {
 }
 ```
 
-Static methods and constructors are excluded from analysis. Constructors frequently
+Static fields and static methods are not part of the vote, and a bare read of one is never counted
+as the bare style, nor is anything written inside an anonymous class. Static methods and constructors are excluded from analysis. Constructors frequently
 need `this.` to disambiguate field names from parameter names, so including them
 would skew the majority vote. A tie (equal number of this-qualified and bare accesses)
 is not flagged.
@@ -5854,7 +5869,7 @@ print("Cleared")
 | `inj00g-string-query` | Flags SQL queries built with string concatenation or interpolation; use PreparedStatement with ? placeholders. |
 | `res00g-close-not-in-finally` | Flags resource close statements not in a 'finally' block or 'using' statement. |
 | `res00g-not-in-using` | Flags closeable resources not used in a 'using' statement. |
-| `res00g-unsafe-close-in-finally` | Flags unsafe resource closing in finally blocks without null checks. |
+| `res00g-unsafe-close-in-finally` | Flags close() calls in a finally block that are not inside a nested try-catch, so a thrown exception skips the remaining cleanup. |
 | `ser00g-unsafe-deserialization` | Flags ObjectInputStream.readObject() calls that lack an ObjectInputFilter allowlist, enabling gadget-chain RCE. |
 
 <details>
@@ -5869,6 +5884,12 @@ only through property accessors, protecting against uncontrolled mutation.
 ```gosu
 public var total : int      // Noncompliant - direct mutation possible
 public var active : boolean // Noncompliant
+```
+
+### Not flagged - final primitive
+```gosu
+public static final var MAX_ITEMS : int = 3  // OK - a constant cannot be changed by callers
+public final var limit : int = 10            // OK - a final primitive cannot be changed either
 ```
 
 ### Not flagged - private field with property accessor
@@ -5910,6 +5931,11 @@ private var _owner : Object as Owner   // OK
 ```gosu
 public var count : int  // Separate rule; this rule only flags reference types
 ```
+
+A `final` field of an immutable type (String, the boxed primitives, BigDecimal, BigInteger, the
+java.time value types, UUID, URI, enums) is not reported, so `public static final var GREETING : String`
+is fine. A non-final public field stays reported whatever its type. List more value types with
+`--rule-config cls01g-public-reference-field:immutableTypes=com.example.Money`.
 
 </details>
 <details>
@@ -5993,6 +6019,11 @@ property get Items : List<String> {  // OK - the getter decides what callers get
 }
 ```
 
+A property whose type is immutable (String, the boxed primitives, BigDecimal, BigInteger, the
+java.time value types, UUID, URI, enums) is not reported: there is nothing for callers to mutate. List
+more value types with `--rule-config cls01g-readonly-reference:immutableTypes=com.example.Money,com.example.Sku`
+(the exact type or a subtype).
+
 </details>
 <details>
 <summary>err01g-throw-generic examples</summary>
@@ -6026,17 +6057,18 @@ if (x < 0) throw new IllegalArgumentException("Invalid") // Compliant
 <details>
 <summary>err01g-throw-string examples</summary>
 
-Detects methods throwing non-exception objects (typically string literals).
+Detects methods throwing non-exception objects: a string literal, a concatenation or template, any
+String-typed expression, or a primitive. An expression whose type did not resolve is not reported.
 
 ERR01-G guideline forbids throwing non-exception objects. When a string
-is thrown in Gosu, it is implicitly coerced and wrapped in a `RuntimeException`
-with the string as the message. This prevents specific exception catching
+is thrown in Gosu, it is implicitly coerced and arrives as a `gw.lang.parser.EvaluationException`
+with the string as the message (verified on Gosu 1.18.7). This prevents specific exception catching
 and violates the principle of throwing specific, typed exceptions.
 
 ### Flagged - non-exception thrown
 ```gosu
 if (user.Age < 21) {
-  throw "User is not allowed in the bar"    // Noncompliant - coerced to RuntimeException
+  throw "User is not allowed in the bar"    // Noncompliant - arrives as an EvaluationException
 }
 ```
 
@@ -6080,6 +6112,10 @@ Current detection focuses on high-signal patterns:
   - Direct rethrow of sensitive exception types
   - Wrapping sensitive exception types while preserving the original cause
 
+The sensitive types for the last two are `FileNotFoundException`, `SQLException`,
+`BindException`, `MissingResourceException`, `OutOfMemoryError` and their
+subtypes. A general `IOException` is not one of them.
+
 </details>
 <details>
 <summary>inj00g-string-query examples</summary>
@@ -6095,6 +6131,19 @@ applies both to `execute*` calls on a `Statement` and to
 `prepareStatement`/`prepareCall` calls on a `Connection` -
 the injection occurs at prepare time in the latter case.
 
+Only concatenation or interpolation written directly in the argument of `execute`,
+`executeQuery`, `executeUpdate`, `addBatch`, `prepareStatement` or `prepareCall` is
+detected. SQL built in a variable first, with `concat()` or with a `StringBuilder`
+is not.
+
+A call on a `dynamic` receiver is always checked. On an unresolved receiver it is flagged
+only when a string literal in it contains a SQL keyword, unless
+`treatUnresolvedAsDynamic=true` (default `false`).
+
+A `+` whose operands are all fixed at compile time (string, number and boolean
+literals, a `static final` constant, a local written once with a literal) builds no
+query from input and is not reported.
+
 ```gosu
 // Noncompliant - concatenation in executeQuery
 var rs = stmt.executeQuery("SELECT * FROM users WHERE name='" + username + "'")
@@ -6104,6 +6153,9 @@ var rs = stmt.executeQuery("SELECT * FROM users WHERE name='${username}'")
 
 // Noncompliant - concatenation in prepareStatement (injection at prepare time)
 var ps = conn.prepareStatement("SELECT * FROM users WHERE name='" + username + "'")
+
+// Compliant - constant parts joined with +; nothing from the caller
+var ps2 = conn.prepareStatement("SELECT * FROM " + TABLE + " WHERE id=?")
 
 // Compliant - literal SQL with ? placeholders; user input via typed setter
 var ps = conn.prepareStatement("SELECT * FROM users WHERE name=?")
@@ -6141,6 +6193,18 @@ finally {
 }
 ```
 
+### Not flagged - an inner try-finally inside an outer try-catch
+```gosu
+try {
+  var input = new FileInputStream(path)
+  try { return input.read() } finally { input.close() }   // closed in the inner finally
+} catch (e : IOException) { return -1 }
+```
+A `close()` counts for an outer try only when it is in that try's own body: one inside a nested
+try's `finally`, a `using` statement or a lambda does not. A `close()` in the body
+of a nested try that has no finally still counts. Only receivers that resolve to
+`AutoCloseable` or `Closeable` are counted.
+
 ### Not flagged - using statement
 ```gosu
 using (var stream = new FileOutputStream(path)) {
@@ -6152,51 +6216,27 @@ using (var stream = new FileOutputStream(path)) {
 <details>
 <summary>res00g-not-in-using examples</summary>
 
-Detects closeable resources that are declared as local variables but not managed
-by a Gosu `using` statement.
+Flags closeable resources held in local variables but not managed by a `using` statement
+(guideline RES00-G). This is a policy rule: closing by hand in a `finally` is still flagged.
 
-RES00-G guideline requires that I/O streams, database connections, and other
-`Closeable` resources be acquired inside a `using` block so that they
-are guaranteed to be closed even if an exception is thrown. Unmanaged resources
-lead to connection leaks, file handle exhaustion, and unpredictable behaviour under
-load.
+Checked types and their subtypes: file, buffered, print, reader/writer bridge, GZIP and ZIP
+streams, `RandomAccessFile`, `ZipFile`, `Socket`, `ServerSocket`,
+`DatagramSocket`, `FileChannel`, `DirectoryStream`, `Connection`,
+`Statement`, `PreparedStatement`, `CallableStatement` and `ResultSet`.
 
-This is a policy rule: a resource closed by hand in a `finally` is still
-flagged, because `using` is the required form.
+Both `using` forms count, including `using (r)` for an existing local. Not reported:
+a resource handed on by a later statement of the same block (`return r`, or storing it in a
+field of this object) with no other exit or reassignment in between, unresolved types, and resources the function does not own - servlet request and response bodies
+(`resp.Writer`, `req.getReader()`), `System.in/out/err`, `Console.writer()`,
+and streams wrapping one of these. Add more with
+`--rule-config res00g-not-in-using:extraOwnedSources=com.example.Pool#borrowConnection`
+(comma-separated `TypeFqn#member`; subtypes of the receiver count).
 
-The following resource types (and their subtypes) are checked:
-`FileInputStream`, `FileOutputStream`, `FileReader`, `FileWriter`,
-`RandomAccessFile`, `BufferedReader`, `BufferedWriter`,
-`PrintWriter`, `PrintStream`, `InputStreamReader`,
-`OutputStreamWriter`, `ZipFile` (and `JarFile`),
-`GZIPInputStream`, `GZIPOutputStream`, `ZipInputStream`,
-`ZipOutputStream`, `Socket`, `ServerSocket`, `DatagramSocket`,
-`FileChannel`, `DirectoryStream`, `Connection`, `Statement`,
-`PreparedStatement`, `CallableStatement`, and `ResultSet`.
-
-Both `using` forms count: declaring the resource in the clause, or passing an
-existing local (`using (r)`). A `using (r)` inside a lambda does not count for a
-resource declared outside it, since the lambda may never run. Locals whose type cannot be
-resolved are not reported.
-
-Resources the function does not own are not reported either, because closing them is a bug:
-the servlet request and response bodies (`getReader`, `getInputStream`,
-`getWriter`, `getOutputStream` on `javax.servlet` and `jakarta.servlet`
-`ServletRequest` / `ServletResponse`), `System.in`, `System.out`,
-`System.err` and `Console.writer()`. This covers both the method and the property
-spelling (`resp.getWriter()` and `resp.Writer`), and a stream that wraps one of
-these as its first constructor argument. Add your own with
-`--rule-config res00g-not-in-using:extraOwnedSources=com.example.Pool#borrowConnection`,
-a comma-separated list of `TypeFqn#member` entries; the receiver may be that type or a
-subtype.
-
-### Flagged
 ```gosu
 var reader = new BufferedReader(new FileReader(path))  // not in a using block
 reader.readLine()
 ```
 
-### Not flagged
 ```gosu
 using (var reader = new BufferedReader(new FileReader(path))) {
   reader.readLine()
@@ -6217,9 +6257,10 @@ out.print(html)
 
 Detects close() calls in finally blocks that are not wrapped in their own try-catch.
 
-This rule identifies a simpler pattern: if a finally block contains close() calls,
-it should also contain nested try-catch statements to protect them. A finally block
-with close() calls but NO nested try-catch is flagged as unsafe.
+Each `close()` in a finally block should sit inside its own nested try-catch. A finally
+block with a `close()` that is NOT inside the body of a nested try that has a
+`catch` is flagged as unsafe, even
+when another `close()` in the same block is protected.
 
 If an unprotected `close()` throws, the exception replaces any error from the
 `try` body and the remaining `close()` calls are skipped, leaking those resources.
@@ -6252,7 +6293,8 @@ try {
 <summary>ser00g-unsafe-deserialization examples</summary>
 
 Flags deserialization of untrusted data via `ObjectInputStream.readObject()` or
-`readUnshared()` when no `ObjectInputFilter` is installed on the stream.
+`readUnshared()` when no `ObjectInputFilter` is installed on the stream. The filter
+must be set on the same stream in the same function, or, for a field, anywhere in the class.
 
 SER00-G prohibits deserializing data from untrusted sources. Deserialization
 reconstructs arbitrary class instances from bytes, allowing attackers to exploit

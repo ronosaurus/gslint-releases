@@ -203,6 +203,18 @@ Line 16: compare() returns a subtraction of two ints, which can overflow - use I
 
 Drop `--rules-only-custom` and list the rule alongside built-in tokens to run both: `--rules "empty-catch,com.example.rules.ComparatorSubtractionRule"`.
 
+## Configuring a custom rule from a properties file
+
+A rule reads its settings in `configure(Map<String, Object>)`. The same `rule.<rule-token>.<key>=value` entries that configure the built-in rules work for a custom rule, in any `--config` file, for `lint` and for `quality`:
+
+```properties
+# gslint/lint.properties
+rule.comparator-subtraction.severity=blocking
+rule.acme-wide-line.max=120
+```
+
+`--config` is repeatable and a later file replaces an earlier one's value for a key; `--rule-config` on the command line replaces a file's value. A wrapper that bundles defaults in its own jar passes them as a `ConfigSource` built from `Properties` (see `ConfigFiles.newArgs`); the bundled source goes first, so a team's file overrides it.
+
 ## Shipping the rule with a `LintHook`
 
 Instead of listing the rule on every command line, bundle it with a `LintHook` subclass. A hook registers rules and can also watch or reshape a run. Making your `Main` the hook keeps the whole extension in one class:
