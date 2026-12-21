@@ -10,10 +10,10 @@ By default, lambda bodies are excluded from the count. Use `--metric-config cycl
 
 ```bash
 # Default: excludes lambda bodies
-java -jar gslint.jar complexity src --init-src-root src --metric cyclomatic
+java -jar gslint.jar complexity src --src-root src --metric cyclomatic
 
 # Include lambda bodies in the count
-java -jar gslint.jar complexity src --init-src-root src --metric cyclomatic --metric-config "cyclomatic:includeLambdas=true"
+java -jar gslint.jar complexity src --src-root src --metric cyclomatic --metric-config "cyclomatic:includeLambdas=true"
 ```
 
 ## Cognitive Complexity
@@ -23,7 +23,7 @@ Measures complexity differently than cyclomatic: nesting multiplies the incremen
 ### cognitive
 
 ```bash
-java -jar gslint.jar complexity src --init-src-root src --metric cognitive
+java -jar gslint.jar complexity src --src-root src --metric cognitive
 ```
 
 ## SARIF output and customizing it
@@ -36,13 +36,13 @@ When analyzing an entire project or folder, use `--limit N` to see the **top N m
 
 ```bash
 # Show the top 10 most complex functions (cyclomatic) across the entire src/ tree
-java -jar gslint.jar complexity --pattern "src/**/*.gs" --init-src-root src --metric cyclomatic --limit 10
+java -jar gslint.jar complexity --pattern "src/**/*.gs" --src-root src --metric cyclomatic --limit 10
 
 # Show the top 5 most complex functions (cognitive) in JSON format
-java -jar gslint.jar complexity --pattern "src/**/*.gs" --init-src-root src --metric cognitive --limit 5 --format json
+java -jar gslint.jar complexity --pattern "src/**/*.gs" --src-root src --metric cognitive --limit 5 --format json
 
 # Combine with --min-score to filter before ranking (excludes functions below the threshold)
-java -jar gslint.jar complexity --pattern "src/**/*.gs" --init-src-root src --metric cyclomatic --limit 20 --min-score 8
+java -jar gslint.jar complexity --pattern "src/**/*.gs" --src-root src --metric cyclomatic --limit 20 --min-score 8
 ```
 
 **Output (text format):**
@@ -182,15 +182,15 @@ Prints the raw source lines of the function with each complexity-contributing li
 ```bash
 # Annotate every function in a file
 java -jar gslint.jar complexity src/CyclomaticComplexityExample.gs \
-    --init-src-root src/ --metric cyclomatic --explain
+    --src-root src/ --metric cyclomatic --explain
 
 # Narrow to one function (substring match)
 java -jar gslint.jar complexity src/CyclomaticComplexityExample.gs \
-    --init-src-root src/ --metric cyclomatic --explain --function complexFunction
+    --src-root src/ --metric cyclomatic --explain --function complexFunction
 
 # Cognitive complexity, with lambdas included
 java -jar gslint.jar complexity src/CognitiveComplexityExample.gs \
-    --init-src-root src/ --metric cognitive --explain \
+    --src-root src/ --metric cognitive --explain \
     --metric-config "cognitive:includeLambdas=true"
 ```
 
@@ -257,20 +257,20 @@ Overlays complexity annotations on the parse-tree structure. Useful for seeing e
 # Full class tree, cyclomatic annotations
 java -jar gslint.jar astdump \
     --file src/CyclomaticComplexityExample.gs \
-    --init-src-root src/ \
+    --src-root src/ \
     --annotate-complexity cyclomatic
 
 # Drill into one function (substring match against function label)
 java -jar gslint.jar astdump \
     --file src/CyclomaticComplexityExample.gs \
-    --init-src-root src/ \
+    --src-root src/ \
     --function complexFunction \
     --annotate-complexity cyclomatic
 
 # Cognitive, with lambdas, JSON output
 java -jar gslint.jar astdump \
     --file src/CognitiveComplexityExample.gs \
-    --init-src-root src/ \
+    --src-root src/ \
     --function example \
     --annotate-complexity cognitive \
     --metric-config "cognitive:includeLambdas=true" \

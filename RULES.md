@@ -2,7 +2,7 @@
 
 > **Rule philosophy:** This project ships a curated set of language-level rules that work across any Gosu codebase. It serves as a foundational component for larger code quality efforts and will not reach feature parity with general-purpose linters. If you're building a Gosu framework or application platform, write custom rules targeting your domain APIs.
 
-195+ rules across several categories, listed alphabetically. Each section shows the CLI rule token, what it detects (including any configurable options), and FAIL/PASS examples drawn from the test fixtures.
+200+ rules across several categories, listed alphabetically. Each section shows the CLI rule token, what it detects (including any configurable options), and FAIL/PASS examples drawn from the test fixtures.
 
 <!-- BEGIN:rules -->
 ### dataflow
@@ -545,7 +545,7 @@ too-late check covers locals and parameters within one `||` / `&&` chain.
 | `final-type-bound` | Flags generic type parameters whose upper bound is a final class, making the parameter pointless. |
 | `forbidden-extension` | Flags classes that extend a final or SPI-sealed Java base class directly. |
 | `forbidden-imports` | Flags uses statements that import types from forbidden packages (supports wildcards like 'sun.*'). Requires 'packages' config key. *(disabled by default - activate with `--enable-rules forbidden-imports`)* |
-| `forbidden-types` | Flags configured forbidden types in field/local declarations and direct instantiations. *(disabled by default - activate with `--enable-rules forbidden-types`)* |
+| `forbidden-types` | Flags configured forbidden types in fields, locals, parameters, return types, instantiations and call receivers. *(disabled by default - activate with `--enable-rules forbidden-types`)* |
 | `hardcoded-crypto-key` | Flags string literals passed to SecretKeySpec, PBEKeySpec, DESedeKeySpec, or IvParameterSpec constructors. |
 | `logger-static` | Flags logger fields that are not static (should be shared across instances). |
 | `logger-string-arg` | Flags logger fields whose initializer passes a string literal argument (prefer class references or type tokens). |
@@ -614,6 +614,10 @@ The depth counts the Gosu classes above the class, plus one for the first Java s
 superclasses of that Java class (the JDK's own exception hierarchy, for example) are not counted: the
 author cannot remove them, so an exception class two Gosu levels below `IllegalArgumentException`
 is depth 3, not 6.
+
+The interface count is the interfaces written in the class's own `implements` clause (an
+interface's `extends` clause), unresolved names included. Interfaces inherited from a superclass
+and interfaces the compiler adds do not count. Nested classes are checked on their own.
 
 Configuration: `--rule-config deep-inheritance:maxDepth=5,maxInterfaces=5`
 
@@ -775,46 +779,63 @@ class MyDigest extends MessageDigestSpi {
 <details>
 <summary>forbidden-types examples</summary>
 
-Flags configured forbidden types in declarations and direct instantiations.
+Flags configured forbidden types in declarations, instantiations and call receivers.
 
 This is an opt-in architectural rule for projects that want a deny list of APIs or types
 that should not appear in normal application code, such as Java serialization streams,
 low-level security primitives, or framework-internal classes.
 
-Checked: fields, locals with a written type, and `new` expressions. Parameter types,
-return types, property types and inferred locals are not checked.
+Checked: field types and field initializers, local variables (written or inferred type, so
+a block local's type also covers its parameters), function and constructor parameters,
+function return types, `new` expressions, and the receiver of a method call
+(`Runtime.getRuntime()`, `openStream(bytes).readObject()`). A call on a local,
+parameter or field of this file that was already reported is not reported again, and one
+line reports each type once. A `for` loop or `catch` variable is not checked
+where it is declared, so each call on it is reported instead.
+
+Not checked: interface and abstract method signatures (they have no body), and static calls
+on a type that does not resolve.
 
 Configuration:
 `--rule-config forbidden-types:forbiddenTypes=ObjectInputStream,ObjectOutputStream`
 
-Matching is substring-based by default, so the following all work:
+Patterns match whole type names, never a part of one:
 
-  - simple names: `ObjectInputStream`
-  - fully-qualified names: `java.io.ObjectInputStream`
-  - prefixes/packages: `java.io.Object`
+  - a simple name matches that type in any package: `ObjectInputStream`
+  - a qualified name matches that type: `java.io.ObjectInputStream`, or
+      `Map.Entry` for `java.util.Map.Entry`
+  - `*` makes a glob, allowed anywhere: `java.io.*` for a package,
+      `java.io.Object*` for a prefix, `*Stream` for simple names
+
+So `java.lang.Runtime` does not flag `java.lang.RuntimeException`; write
+`java.lang.Runtime*` to ban both. A type counts wherever it appears in a declared
+type: `List<ObjectInputStream>`, `ObjectInputStream[]` and a block that takes one
+are all flagged for `ObjectInputStream`.
+
+An unresolved type is matched by the name written in source, so a type written as
+`Pet` does not match `com.example.petstore.Pet` when its jar is missing. List the
+simple name too if code is linted without the full classpath.
 
 If no `forbiddenTypes` are configured, the rule exits early and does not
 participate in processing.
 
 ### Hierarchy-aware matching (opt-in)
 
-By default, a subtype or interface-implementor whose own name does not contain a
-configured pattern is not flagged - `class MyDirectoryClient implements javax.naming.directory.DirContext`
-evades a ban on `javax.naming.directory.DirContext`
-because "MyDirectoryClient" never contains that substring. Set `checkHierarchy=true` to
-additionally flag any declaration/instantiation whose resolved type IS a configured
-type or a subtype/implementor of one, in addition to the existing substring match. Note the
-configured pattern must be a full type name for the hierarchy check to apply - a package prefix
-like `javax.naming` only takes part in the substring check:
+By default a subtype is not flagged: `class MyDirectoryClient implements javax.naming.directory.DirContext` evades a ban on `javax.naming.directory.DirContext`.
+Set `checkHierarchy=true` to also flag a type that is a subtype or implementor of a
+configured type. It applies to patterns that name a type on the classpath, not to globs:
 `--rule-config forbidden-types:forbiddenTypes=javax.naming.directory.DirContext,checkHierarchy=true`
 
 ```gosu
-// Noncompliant
-var stream : ObjectInputStream = null
-var out = new ObjectOutputStream(buffer)
+// Noncompliant with forbiddenTypes=ObjectInputStream
+function readPet(s : ObjectInputStream) : Object {
+  return s.readObject()
+}
 
 // Compliant
-var stream : InputStream = null
+function readPet(s : InputStream) : int {
+  return s.read()
+}
 ```
 
 </details>
@@ -968,14 +989,6 @@ method(new StringBuffer())                  // argument without assignment
 new StringBuilder()
 var sb = new StringBuilder()
 ```
-
-### Historical note - Matcher.appendReplacement / appendTail
-
-In Java 8, `java.util.regex.Matcher.appendReplacement(StringBuffer, String)` and
-`appendTail(StringBuffer)` only accepted `StringBuffer`, making it the only
-context where `StringBuffer` was effectively required. Java 9 added `StringBuilder`
-overloads for both methods. Since this project targets Java 11, no such forced use case
-exists and the rule can safely flag all `StringBuffer` usage.
 
 </details>
 <details>
@@ -1159,13 +1172,15 @@ static Map outlives the request, so request-scoped objects (entities, sessions, 
 in it leak. Local and instance maps are not flagged.
 
 No forbidden types by default: the rule fires only when configured:
-`--rule-config static-map-forbidden-type:forbiddenTypes=IEntity,HttpSession,com.example.entity`
+`--rule-config static-map-forbidden-type:forbiddenTypes=IEntity,HttpSession,com.example.entity.*`
 
-Matching is by substring of the type name, so an entry can be a full name, a package prefix or
-part of a simple name (`Entity` matches `UserEntity`). A subtype whose name does not
-match is missed unless you add `checkHierarchy=true`, which also flags subtypes and
-implementors of a configured full type name. A type that does not resolve is matched by its name as
-written.
+Entries match whole type names: a simple name (`IEntity`) in any package, a qualified name
+(`javax.servlet.http.HttpSession`), or a glob with `*` anywhere (`com.example.entity.*`
+for a package, `*Entity` for simple names). `Entity` alone does not match
+`UserEntity`. A subtype is missed unless you add `checkHierarchy=true`, which also flags
+subtypes and implementors of a configured type that is on the classpath. A type that does not
+resolve is matched by its name as written, so an unqualified `UserEntity` does not match
+`com.example.entity.UserEntity` when its jar is missing.
 
 ```gosu
 // Noncompliant
@@ -1424,8 +1439,8 @@ is "log", "logger" or "logging", so a `Dialog` or `ProductCatalog` does not.
 <summary>empty-catch examples</summary>
 
 Flags `catch` blocks that do not handle the exception: empty ones, and ones holding only
-variable declarations (`var msg = e.getMessage()`). A throw, return, method call statement or
-assignment counts as handling.
+variable declarations (`var msg = e.getMessage()`). A throw, return, continue, break, method call
+statement or assignment counts as handling.
 
 **Configuration**; only comments inside the braces count:
 
@@ -1783,9 +1798,8 @@ if (cond) {
 }
 ```
 
-Comments are recognized by the shared comment reader, so a comment line (or a line inside a block
-comment) that begins with a closing brace is never mistaken for the closing brace of the
-`if` body.
+Flagged only when the line that ends the `if` body begins with a closing brace. A comment
+on a line between that line and the `else` keeps the two attached, so nothing is flagged.
 
 </details>
 <details>
@@ -1930,10 +1944,6 @@ A comparison or arithmetic operator (such as `==`) also needs both operands to b
 values (a primitive, boxed number, String, enum or literal): on any other object it runs the
 object's own `equals` or `compareTo`, which could give a different answer the second
 time, so a repeated `a == b` over domain objects, or over a type that did not resolve, is not reported.
-
-Condition equality is determined by comparing the string representation returned by
-`Object.toString()` on the condition expression (after normalizing whitespace).  This is sufficient for
-the common cases of literal comparisons and boolean variables.
 
 The rule also reports an operand that appears in two compound (`and`/`or`)
 conditions of one chain, such as `a` in `if (a and b) ... else if (a and c)`.
@@ -2213,16 +2223,6 @@ Ensures every `switch` statement:
   - Has a `default` clause.
   - The `default` clause is the last case in the switch.
 
-### Why require a default?
-A switch without a default silently does nothing for unmatched values.
-The default clause acts as an explicit "catch-all" and documents the
-intent for unhandled values.
-
-### Why require default to be last?
-Convention and readability - readers expect to scan cases top-to-bottom
-and find the fallback at the end. A default buried in the middle is easy
-to miss and confuses fall-through semantics.
-
 ### Configuration
 
   - `allowCoveredEnumSwitch` (boolean, default `false`) - when `true`, a switch
@@ -2360,15 +2360,8 @@ the count in the message and in the metric leaves it out too.
 <details>
 <summary>while-literal-condition examples</summary>
 
-Detects `while(true)` and `while(false)` loop conditions.
-
-### Why flag these?
-
-  - **`while(true)`** - an infinite loop with a boolean literal condition is
-      almost always a design smell. Use a named sentinel variable or a structured exit
-      condition so the intent is explicit and the termination condition is visible.
-  - **`while(false)`** - a loop that never executes is dead code. The body
-      will never run; remove it or fix the condition.
+Detects `while(true)` (an infinite loop) and `while(false)` (dead code, the body
+never runs) loop conditions.
 
 ### Flagged
 ```gosu
@@ -2404,7 +2397,7 @@ while (!queue.empty()) { // OK: computed condition
 | `bitwise-operator` | Flags bitwise operators ('&', '\|', '^') that may be confused with logical operators. |
 | `concurrenthashmap-contains` | Flags unsafe use of '.contains()' instead of '.containsKey()' on ConcurrentHashMaps. |
 | `consecutive-log-calls` | Flags runs of 2+ consecutive same-level log calls on the same logger that should be merged into one. |
-| `date-time-format` | Flags incorrect date/time format patterns (e.g., 'mm' instead of 'MM' for months). |
+| `date-time-format` | Flags incorrect date/time format patterns (e.g., 'mm' instead of 'MM' for months) in formatter calls and @JsonFormat. |
 | `default-charset-reliance` | Flags String.getBytes(), new String(byte[]), readers/writers and other JDK APIs that silently use the platform default charset. |
 | `deprecated-override` | Flags Gosu overrides of @Deprecated methods (Java, or Gosu with checkGosuDeprecated). |
 | `deprecated-usage` | Flags calls to or reads of @Deprecated methods or fields, or construction of @Deprecated classes. |
@@ -2442,6 +2435,7 @@ while (!queue.empty()) { // OK: computed condition
 | `java-final-override` | Flags Gosu overrides of final Java methods. |
 | `java-style-cast` | Flags a Java-style cast like (String) o; in Gosu the cast is 'o as String'. |
 | `jdk-clock-read` | Flags 'new Date()', Calendar.getInstance(), java.time now(), JVM-backed Clock factories and System.currentTimeMillis() passed into a date, so JDK date construction is visible. Disabled by default. *(disabled by default - activate with `--enable-rules jdk-clock-read`)* |
+| `jvm-global-default-mutation` | Flags Locale.setDefault, TimeZone.setDefault and Default assignments, which change a default every thread shares. |
 | `lock-not-in-finally` | Flags lock() calls in a try body whose finally block is missing or lacks a matching unlock(); deadlock risk. |
 | `log-entry-exit` | Flags trace/debug entry and exit log calls at function boundaries. |
 | `malformed-string-interpolation` | Flags string interpolation with mismatched or incorrect syntax. |
@@ -2455,13 +2449,13 @@ while (!queue.empty()) { // OK: computed condition
 | `process-spawn` | Flags Runtime.exec() and new ProcessBuilder(...) calls (OS process spawning is fragile and a source of command-injection vulnerabilities). |
 | `pure-result-unused` | Flags a bare call to an immutable or pure method (s.trim(), date.plusDays(1), list.orderBy(...)) whose returned value is thrown away. |
 | `redundant-size-check` | Flags redundant size comparisons that are always true or always false. |
-| `reflection-use` | Flags Java java.lang.reflect.* calls and Gosu TypeSystem.* calls that bypass compile-time type safety. |
+| `reflection-use` | Flags Java reflection (java.lang.reflect, method handles) and Gosu TypeSystem.* calls that bypass compile-time type safety. |
 | `regex-bad-pattern` | Flags regex patterns with ReDoS risk, invalid character ranges, or trivially broad wildcards. |
 | `regex-compile-in-loop` | Flags Pattern.compile() and implicit regex compilation (matches/replaceAll/replaceFirst) inside loops. |
 | `self-argument-call` | Flags a call that passes its own receiver as the argument, such as x.equals(x) or list.addAll(list). |
 | `static-member-via-instance` | Flags a static property or field accessed through an object instead of its type. Disabled by default. *(disabled by default - activate with `--enable-rules static-member-via-instance`)* |
 | `system-exit` | Flags 'System.exit()', 'Runtime.exit()' and 'Runtime.halt()' calls (usually a mistake in library code). |
-| `system-property-env-scope` | Flags System.getProperty/getenv calls outside configured packages or classes. *(disabled by default - activate with `--enable-rules system-property-env-scope`)* |
+| `system-property-env-scope` | Flags System.getProperty/getenv and Boolean.getBoolean-style property reads outside configured packages or classes. *(disabled by default - activate with `--enable-rules system-property-env-scope`)* |
 | `thread-primitives` | Flags direct use of Thread, Runnable, ExecutorService and related threading primitives. Disabled by default: legitimate in framework code; enable for application-layer modules only. *(disabled by default - activate with `--enable-rules thread-primitives`)* |
 | `thread-sleep` | Flags 'Thread.sleep()' and 'TimeUnit.sleep()' calls (usually a mistake; use events or futures instead). |
 | `tomap-no-merge` | Flags 'toMap()' without a merge function on non-unique keys (throws exception at runtime). |
@@ -2599,7 +2593,11 @@ LOG.debug("after")
 <details>
 <summary>date-time-format examples</summary>
 
-Detects common Java date/time format pattern mistakes in SimpleDateFormat and DateTimeFormatter.
+Detects common date/time format pattern mistakes wherever a pattern is written: `SimpleDateFormat`,
+`DateTimeFormatter.ofPattern`, Apache Commons Lang `FastDateFormat.getInstance` and
+`DateFormatUtils.format` / `formatUTC`, Gosu's `Date.toStringWithFormat`, and Jackson's
+`@JsonFormat(:pattern = ...)`. Each finding names where the pattern was written
+(`FastDateFormat pattern issue: ...`).
 
 Flags patterns that contain case-sensitive pattern letters used incorrectly:
 
@@ -2615,18 +2613,45 @@ Quoted text (`'at'`, `'HH'`) is never a pattern letter: it neither triggers a fi
 nor excuses one. `YYYY` next to a week-of-year letter (`YYYY-'W'ww`) is the correct
 ISO week-date pairing and is not reported.
 
+The pattern may be a literal, a local variable assigned a literal once, or a Gosu constant: one in
+this class or another, one built by concatenation, or one defined as another constant. A Java constant,
+a non-final field, a parameter and a method call are not followed. When a class has compile errors (for
+example a missing type), only its own constants written as a plain literal are still followed; its
+constants are not followed from other classes, and its computed ones (concatenation, alias) not at all.
+
+`@JsonFormat` is checked on a class, field, property, method or parameter (constructor ones too), only
+when the annotated type is a `java.util.Date`, `Calendar` or `java.time` type and the
+pattern is written as `:pattern = ...`. On any other type it is left alone, because Jackson can
+format other libraries' date types with their own letters (Joda-Time's `Y` is year of era).
+
+The Commons Lang and Jackson call sites are only recognized when commons-lang3 or
+jackson-annotations is on the class path; without the jar they are silent. `Date.toStringWithFormat`
+ships with Gosu and needs nothing. Not checked: `DateUtils.parseDate`,
+`DurationFormatUtils`, Spring's `@DateTimeFormat`, and formatter objects passed around after
+they were built. Suppress with `@SuppressWarnings("gslint:date-time-format")` on the function,
+field or class, including the member that carries the `@JsonFormat`.
+
 ### Flagged
 ```gosu
-new SimpleDateFormat("yyyy-mm-dd")        // mm is minutes, not months
-new SimpleDateFormat("hh:mm:ss")          // hh is 12-hour, likely wanted HH
-DateTimeFormatter.ofPattern("YYYY-MM-dd") // YYYY is week-based year
+new SimpleDateFormat("yyyy-mm-dd")               // mm is minutes, not months
+new SimpleDateFormat("hh:mm:ss")                 // hh is 12-hour, likely wanted HH
+DateTimeFormatter.ofPattern("YYYY-MM-dd")        // YYYY is week-based year
+FastDateFormat.getInstance("yyyy-mm-dd")         // mm is minutes
+DateFormatUtils.format(birthDate, "YYYY-MM-dd")  // YYYY is week-based year
+birthDate.toStringWithFormat("yyyy-mm-dd")       // mm is minutes
+
+@JsonFormat(:pattern = "yyyy-mm-dd")             // mm is minutes
+var _birthDate : Date
 ```
 
 ### Not flagged
 ```gosu
-new SimpleDateFormat("yyyy-MM-dd")        // correct month pattern
-new SimpleDateFormat("HH:mm:ss")          // correct 24-hour format
-new SimpleDateFormat("hh:mm:ss a")        // correct 12-hour with AM/PM
+new SimpleDateFormat("yyyy-MM-dd")               // correct month pattern
+new SimpleDateFormat("HH:mm:ss")                 // correct 24-hour format
+new SimpleDateFormat("hh:mm:ss a")               // correct 12-hour with AM/PM
+
+@JsonFormat(:pattern = "yyyy-MM-dd'T'HH:mm:ss")
+var _adoptedOn : Date
 ```
 
 </details>
@@ -3023,10 +3048,15 @@ prohibit all filesystem writes, including writes to `/tmp`. Code that constructs
 workstation but fails at runtime with an `AccessControlException` or OS-level denial
 on a restricted host.
 
-The rule flags three groups of write entry points:
+The rule flags four groups of write entry points:
 
   - JDK constructors: `FileWriter`, `FileOutputStream`,
-      `RandomAccessFile` (not when its mode is the literal `"r"`)
+      `RandomAccessFile` (not when its mode is the literal `"r"`), and
+      `java.util.Formatter` when its first argument is a file name or `File`
+      (`new Formatter()`, `new Formatter(new StringBuilder())` and
+      `new Formatter(System.out)` write no file and are not flagged)
+  - Gosu `Map` enhancement: `writeToPropertiesFile(File)` on any
+      `java.util.Map`
   - JDK NIO / Guava `Files`: `write`, `writeString`,
       `newBufferedWriter`, `newOutputStream`, `createTempFile`,
       `copy`, `move`, `append`, `asByteSink`, `asCharSink`,
@@ -3808,6 +3838,42 @@ var copy = new Date(other.Time)
 
 </details>
 <details>
+<summary>jvm-global-default-mutation examples</summary>
+
+Flags changes to the JVM-wide default `Locale` or `TimeZone`:
+`Locale.setDefault(...)`, `Locale.Default = ...`, `TimeZone.setDefault(...)`
+and `TimeZone.Default = ...`.
+
+The default is shared by every thread in the JVM. Changing it in one request, job or test
+silently changes date, number and text formatting everywhere else, including in code that runs
+at the same time. Pass the `Locale` or `TimeZone` explicitly to the code that needs
+it instead.
+
+Flagged in functions, constructors, property accessors, blocks, field initializers and
+`.gsp` top-level code. Reading the default (`Locale.getDefault()`,
+`var tz = TimeZone.Default`) is not flagged, and neither is a class of your own with a
+`Default` property or a `setDefault` method. Only direct changes to `Locale`
+and `TimeZone` are covered; other JVM-wide settings such as
+`System.setProperty` are the job of `system-property-env-scope`.
+
+A test-setup class that must change the default can suppress the finding with
+`@SuppressWarnings("gslint:jvm-global-default-mutation")`.
+
+```gosu
+// Noncompliant
+function formatPrice(price : double) : String {
+  Locale.setDefault(Locale.GERMANY)
+  return String.format("%.2f", new Object[] {price})
+}
+
+// Compliant
+function formatPrice(price : double) : String {
+  return String.format(Locale.GERMANY, "%.2f", new Object[] {price})
+}
+```
+
+</details>
+<details>
 <summary>lock-not-in-finally examples</summary>
 
 Flags `lock()` calls inside a `try` body when the enclosing
@@ -4268,6 +4334,15 @@ class/method names change, and carry a measurable runtime overhead.
   - **Java reflect invocation:** `method.invoke(...)`,
       `field.get(...)`, `field.set(...)`,
       `.setAccessible(true)`, `constructor.newInstance(...)`
+  - **Java method handles (`java.lang.invoke`):** `MethodHandles.lookup()`,
+      `publicLookup()`, `privateLookupIn(...)`, `reflectAs(...)`; the
+      `Lookup` methods `findVirtual`, `findStatic`, `findConstructor`,
+      `findClass`, `findVarHandle` and the other `find*` /
+      `unreflect*` methods, `bind` and `defineClass`; and
+      `handle.invoke(...)`, `invokeExact(...)`, `invokeWithArguments(...)`.
+      Building a `MethodType` is not flagged, and neither is the logger idiom
+      `MethodHandles.lookup().lookupClass()`. These are controlled by
+      `checkJavaReflect`.
   - **Gosu TypeSystem API:** `TypeSystem.getByFullName(...)`,
       `TypeSystem.getByFullNameIfValid(...)`, etc.
   - **Gosu ReflectUtil API:** `ReflectUtil.invokeMethod(...)`,
@@ -4280,7 +4355,7 @@ class/method names change, and carry a measurable runtime overhead.
 ```
 
   - `checkJavaReflect` (boolean, default `true`) - flag Java
-      `java.lang.reflect.*` calls
+      `java.lang.reflect.*`, `java.lang.Class` and `java.lang.invoke` calls
   - `checkGosuTypeSystem` (boolean, default `true`) - flag Gosu
       `TypeSystem.*` calls
   - `checkGosuReflectUtil` (boolean, default `true`) - flag Gosu
@@ -4466,27 +4541,26 @@ function shutdown() {
 <details>
 <summary>system-property-env-scope examples</summary>
 
-Restricts `System.getProperty(...)` and `System.getenv(...)` to configured packages/classes.
+Restricts JVM property and environment reads (`System.getProperty`, `System.getenv`,
+`Boolean.getBoolean`, `Integer.getInteger`, `Long.getLong`) to configured
+packages/classes.
 
 Direct reads from JVM properties and environment variables are often intended to stay in a
 small bootstrap/configuration layer. Allowing them throughout the codebase makes tests harder,
 spreads deployment-specific concerns into business logic, and complicates future migration to
 injected configuration.
 
-This rule is project-specific and therefore disabled by default. Configure it with one or
-both of:
+This rule is project-specific and therefore disabled by default. With none of the keys
+below it skips every file and logs one warning. Configure it with one or more of:
 
   - `allowedPackages` - comma-separated glob patterns matched against the package name
   - `allowedClasses` - comma-separated glob patterns matched against the enclosing class
       name (fully-qualified and simple name are both checked)
+  - `denyAll=true` - flag every monitored call in every file, for code that must read
+      no property or environment variable at all; any allowlist that is also set is ignored
 
 A `*` matches any text, but the dot before it is literal: `com.example.config.*`
 covers subpackages only, not `com.example.config` itself.
-
-Optional:
-
-  - `methods=getProperty,getenv` to restrict which System APIs are checked
-      (default: both)
 
 ```gosu
 // Noncompliant with allowedPackages=com.example.config*
@@ -4502,9 +4576,13 @@ function loadFlag() : String {
 }
 ```
 
-The `methods` key lists which `System` methods are restricted: `getProperty` and
-`getenv` by default, and `getProperties`, `setProperty` and `clearProperty`
-on request. A name that is not recognized is skipped with one warning.
+The `methods` key lists which methods are restricted, as bare names without a class:
+`getProperty`, `getenv`, `getBoolean`, `getInteger` and `getLong`
+by default, and `System`'s `getProperties`, `setProperty` and
+`clearProperty` on request. `methods=getProperty,getenv` leaves the
+`Boolean`/`Integer`/`Long` reads out. A name that is not recognized is skipped
+with one warning. Each name is matched only on its own class, so a domain
+`Setting.getBoolean("x")` is not flagged.
 
 </details>
 <details>
@@ -4537,13 +4615,6 @@ var ex : ExecutorService = getPool()          // local var of thread type
 Thread.sleep(100)     // use thread-sleep rule for this
 Thread.currentThread()
 ```
-
-### Detection signals
-
-  - Class-level field declarations whose explicit type is a thread primitive type
-  - `new Thread()` / `new ThreadPoolExecutor()` instantiations
-  - `Executors.newXxx()` factory calls
-  - Local variable declarations with an explicit thread primitive type annotation
 
 </details>
 <details>
@@ -4871,6 +4942,7 @@ function extractPass(outputDir : File, entry : ZipEntry) : File {
 | Token | Detects |
 |-------|---------|
 | `command-injection` | Detects function parameters that flow to Runtime.exec() or new ProcessBuilder() without sanitization. Best-effort heuristic, not a sound/complete taint-tracking engine. |
+| `eval-usage` | Flags eval(...) expressions, which compile and run text at run time. |
 | `hidden-unicode` | Flags bidirectional control and invisible Unicode characters that make source display differently from how it compiles. |
 | `log-injection` | Detects unsanitized HTTP request values flowing to log calls - enables log injection attacks via newline characters. Best-effort heuristic, not a sound/complete taint-tracking engine. |
 | `path-traversal` | Detects function parameters flowing to file-system operations without proper validation. Best-effort heuristic, not a sound/complete taint-tracking engine. |
@@ -4905,6 +4977,35 @@ function run(name : String) {
 // Compliant - no parameter, hardcoded command
 function safeRun() {
   Runtime.getRuntime().exec("ls -la")
+}
+```
+
+</details>
+<details>
+<summary>eval-usage examples</summary>
+
+Flags `eval(...)`, which compiles and runs a string as Gosu code at run time.
+
+Code built from a string escapes compile-time checking, and if any part of the string comes
+from a user, a request or a file, it lets that input run arbitrary code with the application's
+permissions. Call the code directly, or look up a fixed set of operations by name.
+
+Every `eval(...)` is flagged, whatever its argument: in functions, constructors,
+property accessors, blocks, field initializers and `.gsp` top-level code. An unqualified
+call to a method of your own named `eval` is flagged too, because Gosu parses it as the
+keyword; `this.eval(...)` calls the method and is not flagged.
+
+Suppress a deliberate use with `@SuppressWarnings("gslint:eval-usage")`.
+
+```gosu
+// Noncompliant
+function addPrices(first : String, second : String) : Object {
+  return eval(first + " + " + second)
+}
+
+// Compliant
+function addPrices(first : int, second : int) : int {
+  return first + second
 }
 ```
 
@@ -5317,6 +5418,10 @@ by copy-pasting from a terminal, spreadsheet, or rich text editor. It is invisib
 most editors and indistinguishable from the intentional escape sequence `\t` without
 careful inspection. Replace it with the explicit `\t` escape to make the intent clear.
 
+A tab in the code of a template expression, inside `${ ... }` or
+`<% ... %>`, is ordinary whitespace and is not flagged. A tab in a string written inside
+that code, as in `"${name ?: 'no name'}"`, is flagged like any other.
+
 ```gosu
 // Noncompliant - literal tab between "hello" and "world"
 var msg = "hello	world"
@@ -5564,6 +5669,56 @@ var msg = "Date: ${new SimpleDateFormat("yyyy-MM-dd").format(today)}"
 var fmt = new SimpleDateFormat("yyyy-MM-dd")
 var msg = "Date: ${fmt.format(today)}"
 ```
+
+</details>
+<details>
+<summary>override-grouping examples</summary>
+
+Enforces that overridden methods are grouped together and not interspersed with
+non-override methods.
+
+A violation is reported when a non-override method's line number falls strictly
+between the first and last override method in source order. Constructors are excluded
+from the "intruder" check to avoid overlap with `constructor-order`.
+
+A `private` function that an override calls, directly or through other private
+functions of the same class, is not reported: it may sit right under the override that uses it
+(stepdown layout). Public, protected and internal functions, property accessors of any
+visibility, and private functions that no override reaches are still reported. A call through a
+non-private function that is not an override does not extend the chain. Calls are matched by
+name, so a private function that shares its name with any function of this class an override
+calls is exempt too (overloads are exempt together), and only the overrides of this class count,
+not those of its nested classes. When a call cannot be resolved (missing types) the function
+is reported as before. Set `override-grouping:allowPrivateHelpers=false` to
+report every non-override between the overrides.
+
+`hashCode` and `equals` are conventionally placed at the bottom of a
+class regardless of override grouping elsewhere, so they are excluded from the range
+computation and never widen the override zone.
+
+Only source-backed functions (those with a non-null `getDeclFunctionStmt()`)
+are considered, so synthetic and compiler-generated members are ignored.
+
+At most one violation is reported per class.
+
+```gosu
+// Noncompliant
+class PetFormatter extends BaseFormatter {
+  override function format(value : String) : String { return value }
+  function helper() : String { return "x" }     // public, between overrides
+  override function label(value : String) : String { return value }
+}
+
+// Compliant
+class PetFormatter extends BaseFormatter {
+  override function format(value : String) : String { return normalize(value) }
+  private function normalize(value : String) : String { return value.trim() }
+  override function label(value : String) : String { return value }
+}
+```
+
+Config: `allowPrivateHelpers` (boolean, default `true`); on the command line
+`--rule-config override-grouping:allowPrivateHelpers=false`.
 
 </details>
 <details>

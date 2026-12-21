@@ -1,5 +1,65 @@
 # gslint Changelog
 
+## 0.97.0 - 2026-12-17
+
+- `lint` Markdown `--format-config`: new `locationStyle=path-line` prints rule-layout findings as `- path:line` with the message on the next line
+- `lint` Markdown: an annotation mention such as `@SuppressWarnings("gslint:long-line")` stays in one code span with its arguments instead of splitting after the name
+- `lint` Markdown: new `pathEllipsis=false` shortens to `foo/Bar.gs` instead of `.../foo/Bar.gs`
+- `empty-catch`: a catch body that only `continue`s or `break`s is no longer flagged, like a `return`
+- `quality --duplicate`: the JSON `duplication` block now holds the same sections `duplicate --format json` writes, which gain `groupId` and member `tokenCount`
+- `duplicate --format json` and `quality --duplicate`: new `summary.settings` records the algorithm, thresholds and minimums the run used, defaults included
+- `lint --turbo-parse` fix: runs from the packaged jar no longer fail at random with "Turbo-parse failed: InvocationTargetException" (workers closed each other's copy of the jar), and a turbo failure now names its root cause
+- `lint --turbo-parse`: runs serially below 500 files (hidden `--turbo-min-files`), where the cold start of each worker made it slower than serial
+- gslint Viewer: duplicate groups from `quality --duplicate` and `duplicate --format json` reports show in a new Risk / Violations / Duplicates tab row
+
+## 0.96.0 - 2026-12-15
+
+- `lint --report`: new Markdown layouts (`header-rules` default, `summary-rules`, `header-summary-rules`, `header-files`, `summary-files`, and `header-summary-files`)
+- `lint` Markdown `--format-config`: new `ruleSort=count|token` (busiest rule first by default in rule layouts and `fileStyle=lines`), `ruleSummaryStyle=cloud|table` (in all `header-*` layouts), and `fileStyle=blocks|lines` (replaces `compact` for by-file layouts)
+- `lint` Markdown `--format-config`: new `<summary>` and detail controls `cwe=off|text|link`, `cweTooltip=title|description|none`, `cwePills=true|false`, `summaryCount=violations|distinct|none`, `showSeverity=true|false`, and `showIncludeLabel=true|false`
+- `lint` Markdown `--format-config`: `pathSegments` now defaults to `5` (`0` keeps full paths)
+- `lint` Markdown `--format-config`: new `ruleDescriptions=off|header|body` (`summary-rules` and `header-summary-rules`) and `ruleCloudLinks=true` (GitHub-only anchor links in `header-rules` and `header-summary-rules`)
+- `lint`, `quality`, `duplicate`, `constants`: a blank `--output` format or path now fails up front instead of after the analysis
+- `coverage`: a bad `--additional-jars-file` now exits 1 with an error line instead of a stack trace
+- `astdump`: the reflection operator `pet["Name"]` is labeled `["Name"]` (`[...]` for a computed key) instead of an empty label
+- `lint` SARIF: findings from class-level rules (`constructor-order`, `field-order` and the others) name their class in `logicalLocations` (not under `--turbo-parse`)
+- `lint` fix: a `@SuppressWarnings` on a constructor adds the number of findings it hides to the suppressed total, as on a function, instead of always 1
+- Experimental support for non-Gosu custom rules: `RuleLifecycle.runFindings` and the `RunRule` and `CrossFileRule` base classes let a rule report findings on any file, such as a `.properties` file next to the sources
+
+## 0.95.0 - 2026-12-13
+
+- `outline`: annotations also report their argument values (`annotationDetails`), an unresolved annotation is marked
+- `outline`: a scalar constant computed from other constants gets its `value`, folded only across valid Gosu classes
+- `lint` and `quality`: new `external-id` rule-config key puts your own rule ID on each finding and rule entry in JSON and SARIF output
+- Rule config: a rule that sets other keys now still takes the `*` severity and weight, one key at a time (before, any key switched `*` off for that rule)
+- `override-grouping`: a private helper that an override calls is no longer flagged between overrides; `allowPrivateHelpers=false` restores the old behavior
+- `astdump`: each declaration's modifier clause is labeled with its modifiers (`private static`, `override`); plain public declarations stay unlabeled
+- `date-time-format`: also checks `FastDateFormat`, `DateFormatUtils`, `Date.toStringWithFormat` and `@JsonFormat(:pattern = ...)`, and follows pattern constants from other Gosu classes
+- Experimental support for non-Gosu custom rules: new `RuleLifecycle` SPI runs a rule's setup once per run and lets rules share a run-wide value such as an index (not under `--turbo-parse`)
+
+## 0.94.0 - 2026-12-11
+
+- Source-text scanner fix: comments and `${...}` string templates no longer confuse generated-file detection, comment counts, or rules such as `embedded-tab`, `cls01g-readonly-array`, `property-getter-parens` and `empty-control-body`
+- `blank-line-before-else` fix: a blank line inside a one-statement `else`, or inside the then-block before `} else if`, is no longer reported, and one before an `else` that opens with a comment or an Allman `{` now is
+- `missing-braces` fix: a braced body that opens with a comment ending in `)` or `else` is no longer flagged
+- `deep-inheritance` fix: the interface check counts written interfaces, so five no longer report as six
+- `lint --try-harder`: rules that read source text skip re-parsed paren-less getter bodies, one warning per run says so, and line numbers inside messages are file lines
+- `lint` fix: setting a severity or weight no longer blanks the message of `misspelled-function-name` or of a custom rule that overrides `getSummary()`
+- `lint --try-harder` fix: opaque getter re-parses are cached once per file, body extraction skips comments, strings, inner classes and bodyless getters, and `indent-alignment` skips snippet-relative getter offsets
+- `--include` accepts `label=pattern` (`pets=src/petstore/**`): JSON reports record each file's `includeLabel` and `metadata.includes`, `lint` and `quality` text and markdown add a per-label table
+- `quality` fix: method counts, ratios and risk scores leave out compiler-generated members (field-property accessors, enum `valueOf`/`values`, delegate forwarders), with or without `--jacoco-report`
+- `quality` fix: test coverage ratios count only methods of the class, so a test that only reads a constant, a field or an enum constant no longer counts as testing a method
+- `quality` fix: `ifaceCount` counts only the interfaces written in the class's own `implements` clause, not the `IGosuObject` the compiler adds 
+- `quality --jacoco-report`: for classes the report lists, the report replaces the estimate, so a method a test names but that never ran is untested and gets no indirect credit; new `--jacoco-mode additive` keeps the old add-only merge
+- `quality` JSON: each file's `coverageExplanation` gives the scored ratio and the `testCov` points with and without the JaCoCo report; new `--explain-coverage` adds where each method's coverage came from
+- `quality` JSON: the numbers the Markdown report shows are in the JSON too (`analyzedLines`, `analyzedTestClasses`, `analyzedTestMethods`, `cycleCallsOut`/`cycleCallsIn`, `maxComplexityLine`, `jacocoReportSha256`)
+- gslint Viewer: the stability columns show `-` instead of `0.50` for a file with no coupling, as text and CSV do
+- gslint Viewer: include labels show as chips on file rows (View > "Show label pills" hides them), with a label filter and, for quality reports, an average-risk-per-label chart
+- gslint Viewer fix: a lint report with no violations (`"files": []`) opens with the empty-state message instead of the "contains no files" error; a quality report with no files is still rejected
+- gslint Viewer fix: the styled violations HTML export from the zip and single-file builds embeds Bootstrap instead of linking to a CDN
+- gslint Viewer fix: chart CSV exports quote and neutralize bucket labels that start with `-` (such as `-5.0 to -4.0`), so a spreadsheet no longer reads them as formulas
+- CWE ids added to more rules; `lint` and `quality` JSON add `cweDescriptions`, SARIF CWE entries add `fullDescription`, and the gslint Viewer shows it in the CWE tooltip
+
 ## 0.93.0 - 2026-12-06
 
 - Fewer false positives and misses in about 40 rules: matching is by resolved type, declaration, parameter types or exact argument instead of a name, a spelling or a source line

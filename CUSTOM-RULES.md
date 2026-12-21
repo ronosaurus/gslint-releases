@@ -184,12 +184,12 @@ class TaskSorters {
 ```bash
 # Linux / macOS
 java -cp "gslint.jar:my-rules.jar" org.gslint.Main \
-  --include sample --init-src-root sample \
+  --include sample --src-root sample \
   --rules com.example.rules.ComparatorSubtractionRule --rules-only-custom
 
 # Windows
 java -cp "gslint.jar;my-rules.jar" org.gslint.Main ^
-  --include sample --init-src-root sample ^
+  --include sample --src-root sample ^
   --rules com.example.rules.ComparatorSubtractionRule --rules-only-custom
 ```
 
@@ -278,7 +278,7 @@ public class Main extends LintHook {
 Run it with your class as the entry point (`java -jar` ignores `-cp`):
 
 ```bash
-java -cp "gslint.jar;my-rules.jar" com.example.Main --include sample --init-src-root sample
+java -cp "gslint.jar;my-rules.jar" com.example.Main --include sample --src-root sample
 ```
 
 Only override the stages you need; the rest are no-ops. Use this wrapper for `lint` only.
@@ -319,6 +319,70 @@ This path skips parts of the normal command line that live inside `org.gslint.Ma
 - The standard logging setup, so log level and format can differ from the normal CLI.
 
 Use the forwarding version above when you want all of that. Use this one when you want full control of the process, for example to call `LintCommand.execute` from a larger program and keep the exit code.
+
+## Advanced: work once per run with `RuleLifecycle`
+
+gslint creates a fresh rule instance for every file, so a rule has no object that lives across files. A rule that needs a project-wide index (built once, before any file is analyzed) also implements `org.gslint.spi.RuleLifecycle<S>`:
+
+- `S onRunStart(RuleRunContext ctx)` runs once per run, on a separate configured instance that analyzes no file. `ctx` gives the run's `files()`, `sourceRoots()`, the rule's `ruleToken()` and its `--rule-config` map (`config()`).
+- `attach(S runState)` runs on each per-file instance before it analyzes its file. Keep the state from here, not from a field set in `onRunStart`, which is a different instance.
+- `List<RunFinding> runFindings(S runState, RuleRunContext ctx)` runs once after the last file and before the report is built, on the same instance as `onRunStart`, with the same context. It returns findings on any file, including files gslint never parses (see below). The default returns none.
+- `onRunEnd(S runState)` runs once after the last file, also when the run stops early. It is for cleanup only.
+
+Two rules can share one index through `ctx.shared(key, builder)`. Whichever rule asks first builds it, and every later rule asking for the same key gets the same object, so neither rule has to run first and skipping one with `--skip-rules` does not break the other:
+
+```java
+public Map<String, String> onRunStart(RuleRunContext ctx) throws Exception {
+    return ctx.shared("petstore.ownersByPet", () -> buildIndex(ctx.files()));
+}
+
+public void attach(Map<String, String> runState) {
+    this.ownersByPet = runState;
+}
+```
+
+The builder may throw a checked exception such as `IOException`. Use a namespaced key; `shared(key, Map.class, builder)` fails with a message naming the key when two rules use one key for different things. Treat a shared value as read-only, because another rule reads the same object. A rule's own run state (the value its `onRunStart` returns, not stored under a shared key) may collect facts while files are analyzed, for `runFindings` to read at the end. A shared value that implements `AutoCloseable` is closed after the run.
+
+If `onRunStart` throws, the rule is skipped for the whole run and the report shows one rule error for it. An exception from `onRunEnd` is logged and ignored. Under `--turbo-parse` a lifecycle rule is dropped with a warning, because the workers share no run. `RuleTester` runs the lifecycle too, the same way, and lets an `onRunStart` failure escape so a broken index fails the test. Configure a lifecycle rule there with `withRuleConfig(map)`, not with a `configure` call on the instance: the starter and the per-file instances `onFiles` creates are new objects that only see the `withRuleConfig` map.
+
+### Findings on any file: `runFindings`, `RunRule` and `CrossFileRule`
+
+A rule can report on files gslint does not lint, such as the `.properties`, `.json` or `.xml` files that sit next to the sources, or on a Gosu line that only a look at every file can judge. Pick the base class by what the rule checks:
+
+| You are writing | Extend | You write |
+|---|---|---|
+| A check of one Gosu file at a time | `CollectRule` | `checkBody` |
+| A check that looks only at non-Gosu files, once per run | `org.gslint.spi.RunRule` | `evaluate(ctx, findings)` |
+| A check that compares what the Gosu code does with a non-Gosu file or another file | `org.gslint.spi.CrossFileRule<S>` | `onRunStart`, `collect`, and optionally `evaluate` |
+| Something the three above do not fit (custom `processClass`, a `Violation` subclass, `onRunEnd` cleanup) | `BaseRule<V>` and `RuleLifecycle<S>` | the lifecycle methods yourself |
+
+A `RunFinding` is a violation placed in a file. A `Violation` is a rule's result inside one file's analysis: it has a line and a message but no file, because the report entry it sits in names the file. A run-level call produces results outside any one file's analysis, so each `RunFinding` carries its `File` next to its `Violation`. Build one with `RunFinding.at(file, line, "format %s", args)`, or `RunFinding.at(file, line, message)` for a literal message, or `RunFinding.of(file, violation)` to keep columns or `isFullyResolved = false`. Lines are 1-based; a line below 1 or a `null` file is rejected when the finding is built.
+
+```java
+public class PropertiesKeyOrderRule extends RunRule {          // plus @RuleToken(...)
+    protected void evaluate(RuleRunContext ctx, List<RunFinding> findings) throws Exception {
+        for (File root : ctx.sourceRoots()) {
+            File props = new File(root, "petstore/application.properties");
+            if (props.isFile()) findings.addAll(checkKeyOrder(props));   // your own check
+        }
+    }
+}
+```
+
+`CrossFileRule<S>` hands one run-state object to `collect` (called for every function, constructor and field initializer of every analyzed Gosu file, with `currentFile()` naming the file) and to `evaluate` (called once at the end) as a parameter, so no field has to survive the per-file instances. Its Javadoc has a full example that checks `PetSettings.get("key")` calls against `settings.properties` in both directions.
+
+What gslint does with the findings:
+
+- They get the rule's severity and weight from `--rule-config`, appear under their own file in every report format (with no source snippet for a non-Gosu file), and `--skip-rules` turns them off with the rule. A finding on a Gosu file that was linted joins that file's report entry; a finding on a Gosu file of the run that was not analyzed (skipped by a hook or a generated-code filter, or unparseable) is dropped. The text and markdown summaries count non-Gosu files apart, as "(+N non-Gosu file(s))", and JSON adds `runLevelFilesWithViolations`.
+- They cannot be silenced with `@SuppressWarnings`, not even on a linted `.gs` file, because they never pass through a file's suppression check. Use the baseline: `--write-baseline` accepts them like any other finding. A finding on a file that does not exist gets no hash in the baseline's `files` map.
+- `--prune-baseline` keeps an entry for a non-Gosu file that has no run-level result in this run, so a fixed non-Gosu finding stays in the baseline until the next `--write-baseline`. Do not prune from a run whose rule scope is narrower than the baseline's.
+- `LintHook.onFileReport` runs before `runFindings` and never sees these findings; a hook that needs them reads the whole report in `onLintComplete`.
+- If `runFindings` (or `evaluate`) throws or returns a list holding `null`, the rule gets one rule error, starting `RuleLifecycle.runFindings failed (run-level):` and anchored on the run's first file, and none of its run-level findings appear; the other rules' findings still do, and pruning skips that rule. The call is skipped when a hook aborts the run, when `--stop-after` ends it before the last file, or when the rule itself threw on a file (that crash is a rule error on the file), because a rule that compares files would otherwise report on facts it never saw; one log line says so, and pruning skips the rule.
+- `quality --lint` does not show or score run-level findings (its report and its `--output sarif:` leave them out), but its `--write-baseline` and `--prune-baseline` include them, so a baseline shared with `lint` keeps them. Embedders read them from `EmbeddedLintResult.runFindingsByFile()`; `resultsByFile()` is unchanged.
+
+The rule decides which files to check and which are in scope: gslint adds no changed-file list. A rule narrowed per pull request reads the changed paths from its own `--rule-config` value. A cross-file check that reports something as "never used" should run only on whole-project runs, because a narrowed run does not analyze every file that uses it. Build each `File` from `ctx.sourceRoots()` or `ctx.files()`, not from a bare relative path, and return findings in a stable order (sorted by file, then line): the order is the report order and feeds the baseline's per-function ordinals.
+
+In `RuleTester`, `getRunFindings()` returns the run findings of the last `onFile`, `onFiles` or `onSource` call; the `assert*` methods and `formatAs*` include them, so an unexpected run finding fails `assertNoViolations()`. The static `RuleTester.run(rule, file)` does not call `runFindings`.
 
 ## Where to go next
 
