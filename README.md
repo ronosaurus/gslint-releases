@@ -1,6 +1,6 @@
 # gslint - Gosu Linter
 
-Source-level static analysis for the [Gosu](https://gosu-lang.github.io/) programming language. Parses `.gs`, `.gsx`, `.gst`, and `.gsp` source files using the Gosu compiler's own AST API (`gw.lang.parser.*`) and reports violations in Text, JSON, SARIF, IntelliJ, and Markdown.
+Static analyzer for the open-source [Gosu](https://gosu-lang.github.io/) programming language. It parses `.gs`, `.gsx`, `.gst`, and `.gsp` source files using the Gosu compiler's own AST API (`gw.lang.parser.*`) and reports violations in Text, JSON, SARIF, Markdown, and IntelliJ-clickable console output.
 
 - **Single self-contained JAR:** Only depends on Gosu itself (bundled in the uber JAR, or bring your own Gosu with the thin library JAR) - no servers, databases, or third-party tools to install; drop it into any CI pipeline and run with `java -jar`
 - **Tested Gosu versions:** 1.14.x, 1.15.x, 1.17.x, 1.18.5 (O), **1.18.7 (P)**, 1.18.11 (Q), 1.18.18
@@ -92,15 +92,23 @@ java -jar gslint.jar --include "src/**/*.gs" --include "test/**/*.gs" \
 java -jar gslint.jar --include "**/*.gs" --src-root src
 ```
 
-When include patterns and roots are misaligned, type resolution will be incomplete, and you'll see `[⚠ type-incomplete]` warnings in the output.
+When include patterns and roots are misaligned, type resolution will be incomplete, and you'll see `[!] type-incomplete` warnings in the output.
 
 ### Providing dependency JARs: `--additional-jars-file` (strongly recommended)
 
-Pass a plain-text file with one relative or absolute JAR path per line (or semicolons between paths on the same line):
+Pass a plain-text file that lists JAR paths, relative or absolute. Put one per line, or separate them with `;` (`:` also works on Linux and macOS). Lines starting with `#` or `//` are comments.
 
-```
-lib/foo.jar
-lib/bar.jar
+A heredoc is an easy way to write the file, comments included, in a pipeline step:
+
+```bash
+cat <<'EOF' > dependencies.txt
+# JSON
+libs/jackson-databind-0.0.0.jar
+libs/jackson-core-0.0.0.jar
+// annotations
+libs/jackson-annotations-0.0.0.jar
+EOF
+java -jar gslint.jar --include src --src-root src --additional-jars-file dependencies.txt
 ```
 
 > **Local Maven repositories:** It's not recommended to generate the file by including all JAR files from a local Maven repository. Local repositories may track multiple versions of the same JAR. You should determine the runtime dependencies for your project and only include those JARs.
@@ -111,12 +119,14 @@ The linter reports a resolution confidence summary at the end of each run:
 
 ```
 -- Resolution Confidence --
-Fully Resolved:   42 violations ( 87%)
-Type-Incomplete:   6 violations ( 13%)
-Tip: Fix imports & re-run for complete analysis
+  Fully Resolved:     42 violations ( 88%)
+  Type-Incomplete:     6 violations ( 13%)
+
+Tip: Violations marked [!] type-incomplete were detected despite unresolved types.
+...
 ```
 
-Individual violations are flagged with `[⚠ type-incomplete]` in text output and `"fullyResolved": false` in JSON.
+Individual violations are flagged with `[!] type-incomplete` in text output and `"fullyResolved": false` in JSON.
 
 **Recommendation:** Treat type-incomplete violations as lower-confidence findings.
 
@@ -138,8 +148,6 @@ java -jar gslint.jar --include src/foo/Bar.gs --src-root src
 
 # Mixed: multiple include patterns and a single file
 java -jar gslint.jar --include "src/main/**/*.gs" --include "src/integration/**/*.gs" --include src/Util.gs --src-root src
-
-java -jar gslint.jar --include "/c/tmp/src/com.example/**/*.gs" --src-root /c/tmp/src
 ```
 
 ### Path separators in include patterns (Windows)
@@ -181,23 +189,59 @@ java -cp "gslint.jar:gosu-core-1.18.7.jar:gosu-core-api-1.18.7.jar:<other jars>:
 java -cp "gslint.jar;gosu-core-1.18.7.jar;gosu-core-api-1.18.7.jar;<other jars>;lib/myapp.jar" org.gslint.Main --include src --src-root src
 ```
 
-#### A note on licensing when you build the classpath yourself
+### Embedding gslint in your own tool
 
-The two ways of running gslint differ in who ships the third-party code:
+A Java program can call gslint without starting a process. Call the `*Service` classes, such as `LintService`: `execute` prints and writes what the command does, `analyze` (lint, counts, doctags, etc.) only returns the data and ignores output options. Both return a result with `exitStatus()`, and neither ends the JVM. An `outline` returns 0 even when every file failed, so also check `getOutcome()` on its result.
 
-- **Uber JAR:** gslint's dependencies (gosu-core / gosu-core-api, and transitively
-  ASM, JCommander, and Manifold) are shaded directly into the single runnable JAR.
-  Their copyright and license notices travel with it in `META-INF/NOTICE` and
-  `META-INF/LICENSE`.
-- **Thin `gslint-<version>.jar` on a classpath you assemble:** those same components
-  are *not* inside the gslint JAR. Your build resolves them as separate JARs, so if
-  you redistribute your assembled application, **you** are the one distributing
-  gosu-core, ASM (BSD-3-Clause), JCommander (Apache-2.0), and Manifold (Apache-2.0),
-  and their attribution requirements fall to you. See `NOTICE` in this repository
-  for the per-component copyright and license notices to carry forward.
+**One set of source roots per JVM.** Gosu starts once, on the first call. A later call in the same JVM that passes other `--init-src-root` folders or `--additional-jars` does not fail or warn: it silently keeps the first ones, so its types can show as unresolved. Use a new JVM for a different code base.
 
-Either way the underlying licenses are the same; the only difference is which JAR
-physically contains the classes and therefore who is responsible for the notices.
+To add your own flags to a command, extend its arguments class and hand the extension to `org.gslint.Main.run`. gslint keeps the parsing, `--config` files, `--help` and error messages:
+
+```java
+import gw.internal.ext.com.beust.jcommander.Parameter;   // the copy inside Gosu, which gslint uses
+import org.gslint.CommandExtension;
+import org.gslint.cli.LintArgs;
+import org.gslint.cmd.LintResult;
+import org.gslint.cmd.LintService;
+// JDK imports omitted
+
+public final class PetLint {
+
+    public static final class PetLintArgs extends LintArgs {
+        @Parameter(names = "--ci", description = "Use our CI settings.")
+        public boolean ci;
+
+        @Parameter(names = "--team-report", description = "Lint, and also write a summary to this file.")
+        public File teamReport;
+    }
+
+    public static void main(String[] argv) {
+        int status = org.gslint.Main.run(argv,
+            CommandExtension.of("lint", PetLintArgs.class, PetLintArgs::new, PetLint::lint));
+        if (status != 0) {
+            System.exit(status);
+        }
+    }
+
+    static OptionalInt lint(PetLintArgs args) {
+        if (args.ci) {                                // pre-step: adjust the arguments, lint still runs
+            args.failOnParseError = true;
+            args.format = "sarif";
+        }
+        if (args.teamReport != null) {                // wraps lint: same output, plus a summary
+            LintResult result = LintService.execute(args);
+            if (result.report() != null) {            // null when the user only asked for help
+                PetReports.write(args.teamReport,     // your own helper (not shown)
+                        "findings: " + result.report().totalViolations());
+            }
+            return OptionalInt.of(result.exitStatus());
+        }
+        return OptionalInt.empty();                   // no --team-report: gslint runs lint itself
+    }
+}
+```
+
+`report()` is null when the user only asked for `--rule-config help` or `--format-config help`. A tool that calls a service directly can print a failure as gslint does with `CommandErrors.describe(e)`. More on config files, hooks and the exceptions: [COMMANDS.md](COMMANDS.md#config-files).
 
 ### Rule selection
 
@@ -236,7 +280,9 @@ The linter's output goes to `stdout`, so pipe it into a file (`... > report.txt`
 
 ### Using gslint in a pipeline
 
-Exit code `0` means the analysis completed, and **findings alone never fail the run**. Exit code `1` means gslint could not do its job: invalid arguments, source the compiler rejects, or an opt-in gate you enabled (`--fail-on-parse-error`, `--fail-on-unresolved`, `--max-unresolved`, `--max-unresolved-pct`, `--fail-on-member-error`) tripped, or a custom hook aborted the run (the JSON then carries `"aborted": true` and an `abortReason`).
+A good place for gslint is after compile and before unit tests: compile → lint → unit tests. The compiler rejects broken code first, the dependency JARs are already available for `--additional-jars-file`, and lint findings arrive without waiting for the tests.
+
+Exit code `0` means the analysis completed, and **findings alone never fail the run**. Exit code `1` means gslint could not do its job: invalid arguments, an error, or an opt-in gate you enabled (`--fail-on-parse-error`, `--fail-on-invalid-source`, `--fail-on-unresolved`, `--max-unresolved`, `--max-unresolved-pct`, `--fail-on-member-error`) tripped, or a custom hook aborted the run (the JSON then carries `"aborted": true` and an `abortReason`). Source the compiler rejects does not fail the run unless you enable a gate for it.
 
 So check the exit code first, so a broken analysis is never mistaken for a clean one, and only then apply your own policy to the JSON. For example, to abort the pipeline when any violation is reported, or when a rule crashed or a file failed to parse:
 
@@ -358,11 +404,11 @@ skip-rules=print-statement,manifold*
 java -jar gslint.jar --include src --src-root src --config lint.properties
 ```
 
-Severity is surfaced in all three output formats:
+Severity is surfaced in the output:
 
 - **Text:** `[severity: critical]` appended to the violation line
 - **JSON:** `"severity": "critical"` field on each violation object
-- **SARIF:** the severity value is used as the SARIF `level` field
+- **SARIF:** the severity sets the `level` field (`critical` and `high` give `error`, `medium` gives `warning`, `low` and `info` give `note`; `error`, `warning`, `note` and `none` pass through; any other value gets the default), and the original value is kept in the result's `properties.severity`
 
 **Via `@RuleToken` (for custom rules):** Set a compile-time default severity in the annotation. It applies to every violation from that rule and can be overridden at runtime via `--rule-config` or a properties file.
 
@@ -371,56 +417,27 @@ Severity is surfaced in all three output formats:
 public class MyRule extends BaseRule<MyRule.Violation> { ... }
 ```
 
-### Type resolution via classpath style file (`:` for Linux, `;` for Windows -or- newline separated)
-
-```bash
-cat <<'EOF' > /tmp/dependencies.txt
-libs/jackson-databind-0.0.0.jar
-libs/jackson-core-0.0.0.jar
-libs/jackson-annotations-0.0.0.jar
-EOF
-java -jar gslint.jar --include src --src-root src --additional-jars-file /tmp/dependencies.txt
-```
-
-```bash
-cat <<'EOF' > /tmp/dependencies.txt
-# this is a comment
-libs/jackson-databind-0.0.0.jar
-libs/jackson-core-0.0.0.jar
-libs/jackson-annotations-0.0.0.jar
-// this is a comment too
-EOF
-java -jar gslint.jar --include src/ --src-root src --additional-jars-file /tmp/dependencies.txt
-```
-
-### All flags
+### Common flags
 
 | Flag | Description | Default |
 |------|-------------|---------|
+| `--include <path>...` | Files, directories or globs to analyze (required; repeatable) | - |
+| `--src-root <path>` | Source root for Gosu runtime/type resolution (alias: `--init-src-root`). Required to properly resolve types and package structures. Can be specified multiple times for multiple roots. | - |
+| `--additional-jars-file <file>` | JAR paths for type resolution (one per line or semicolon-separated) | - |
 | `--rules <list>` | Comma-separated rule tokens (or fully-qualified class names) to run. Supports glob patterns: `manifold*`, `*expansion*` | All rules |
 | `--skip-rules <list>` | Comma-separated rule tokens to exclude. Supports glob patterns: `manifold*`, `*expansion*` | - |
 | `--enable-rules <list>` | Comma-separated rule tokens (globs allowed) to switch on even if disabled by default; combine with `--skip-rules` (a rule in both stays skipped) | - |
-| `--rules-only-custom` | Skip all built-in rules; use only with `--rules` to specify custom rules (incompatible with `--skip-rules`) | `false` |
-| `--enable-experimental-rules` | Enable experimental Manifold-awareness rules | `false` |
 | `--config <file>...` | Properties file(s) with rule configuration (`rule.<rule>.<key>=value`) and any flag of the command as `flag-name=value`; repeatable, a later file wins, a flag typed on the command line wins over the files (see [COMMANDS.md](COMMANDS.md#config-files)) | - |
-| `--set <key=value>...` | Setting in the config-file syntax applied after every file: `--set usages=false` switches a flag off, `--set include+=extra` adds to a list | - |
 | `--rule-config <str>` | Inline rule configuration (`rule:key=value;rule2:key=value`) | - |
 | `--format <fmt>` | Output format: `text`, `json`, `sarif`, `intellij` (alias `idea`), `markdown` (alias `md`) | `text` |
-| `--sarif-customizer <class>` | `SarifCustomizer` subclass that edits the SARIF output (repeatable; also `quality`, `complexity`, `duplicate`) | - |
-| `--src-root <path>` | Source root for Gosu runtime/type resolution (alias: `--init-src-root`). Required to properly resolve types and package structures. Can be specified multiple times for multiple roots. | - |
-| `--additional-jars-file <file>` | JAR paths for type resolution (one per line or semicolon-separated) | - |
-| `--bundled-stubs <names>` | Built-in stand-ins for the Servlet API when the real jar is not on the classpath: `javax-servlet`, `jakarta-servlet` (comma-separated). A real jar wins; see [COMMANDS.md](COMMANDS.md#bundled-stub-sets---bundled-stubs) | - |
-| `--include-generated` | Analyze generated code too: turns off the `@Generated`, `--skip-path-patterns` and `--generated-markers` filtering | `false` |
-| `--skip-path-patterns <globs>` | Skip files whose path relative to the source root matches a glob (e.g. `generated/**,**/gen/**`) | - |
-| `--generated-markers <text,...>` | Treat files whose header contains any of these strings (case-insensitive) as generated and skip them | - |
-| `--generated-marker-scan-lines <n>` | How many header lines to scan for `--generated-markers` | `25` |
+| `--output <format:path>...` | Also write a report to a file (`text`, `json`, `sarif`, `markdown`); repeatable | - |
 | `--write-baseline <file>` | Record every finding from this run in a baseline file | - |
 | `--baseline <file>` | Suppress findings already recorded in the baseline file | - |
-| `--prune-baseline <file>` | Remove baseline entries that no longer occur in the current scan | - |
-| `--baseline-name <label>` | Label stored in the baseline file written by `--write-baseline` | - |
-| `--show-progress` | Print progress every ~10% of files and a final summary | `false` |
-| `--log-level <level>` | Logger level: `SEVERE`, `WARNING`, `INFO`, `FINE`, `FINER`, `FINEST` | `INFO` |
-| `--help` | Print usage and exit | - |
+| `--lint-hook <class>...` | `LintHook` subclass to run during analysis (repeatable) | - |
+| `--fail-on-parse-error`, `--fail-on-invalid-source`, `--fail-on-unresolved`, `--fail-on-member-error` | Exit `1` on the named problem (see [Using gslint in a pipeline](#using-gslint-in-a-pipeline)) | off |
+| `--max-unresolved <n>`, `--max-unresolved-pct <p>` | Exit `1` when unresolved types exceed the limit | off |
+
+Run `java -jar gslint.jar lint --help` for every flag.
 
 ## Troubleshooting and Noise Control
 
@@ -484,6 +501,8 @@ java -jar gslint.jar --src-root src \
   --rule-config "com.example.rules.MyRule:threshold=5"
 ```
 
+A class named in `--rules` can be configured by that class name or by its `@RuleToken` name. If both set the same key, the `@RuleToken` value is used and a warning is logged, even when the class-name value is on the command line and the other is in a file. A rule registered by a hook is configured by its `@RuleToken` name only.
+
 Your JAR must be on the classpath at runtime. Use `-cp` or merge it with the uber JAR at build time:
 
 ```bash
@@ -496,11 +515,9 @@ java -cp "gslint.jar;my-rules.jar" org.gslint.Main \
   --src-root src --rules com.example.rules.MyRule
 
 # With explicit gosu JARs (no uber JAR)
-java -cp "gslint.jar:/lib/gosu-core-1.18.7.jar:gosu-core-api-1.18.7.jar:<other jars>:my-rules.jar" \
+java -cp "gslint.jar:gosu-core-1.18.7.jar:gosu-core-api-1.18.7.jar:<other jars>:my-rules.jar" \
   org.gslint.Main \
   --src-root src --rules com.example.rules.MyRule
 ```
 
-## Notes
-
-- Portions of this project were generated with the assistance of coding agents
+_Gosu is a trademark of Guidewire Software, Inc. gslint is not affiliated with or endorsed by Guidewire._

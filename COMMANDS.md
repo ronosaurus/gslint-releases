@@ -52,7 +52,7 @@ gslint lint --config gslint/common.properties gslint/lint.properties --set "excl
 **Keys.**
 - A key that matches a flag of the command is applied. A list flag takes the whole value as one comma list (`exclude=a,b`), or numbered entries (`invalidates.1=...`, `invalidates.2=...`) when an entry contains a comma.
 - A switch takes `true` or `false`; any other value is a warning and is ignored.
-- `lint` keeps its older keys: `rule.<rule>.<key>=value`, `skip-rules`, `skip-path-patterns`, `init-src-roots`, `generated-markers`, `generated-marker-scan-lines`. They keep their meaning (they add to the command line's values and are never turned into flags). On the other commands `init-src-roots` becomes `--src-root` entries, relative to the file's folder.
+- `lint` keeps its older keys: `rule.<rule>.<key>=value`, `skip-rules`, `skip-path-patterns`, `init-src-roots`, `generated-markers`, `generated-marker-scan-lines`. They keep their meaning (they add to the command line's values and are never turned into flags). `quality` reads the same keys for its lint pass. On every command but `lint`, `init-src-roots` becomes `--src-root` entries, relative to the file's folder.
 - A flag of another command in a shared file is skipped quietly. Keep only keys that mean the same thing for every command in a shared file: `limit`, `format`, `output` and `show-snippet` exist in several commands with different meanings, so they belong in the per-command files.
 - A key with a dot that is not `rule.*` (for example `acme.team`) belongs to a wrapper and is skipped. An unknown key gets a warning with a suggestion (`mintokens` - did you mean `min-tokens`?) and the run continues.
 - `config`, `set` and `help` inside a file are ignored with a warning.
@@ -60,16 +60,20 @@ gslint lint --config gslint/common.properties gslint/lint.properties --set "excl
 
 **Argument files (`@args.txt`)** work exactly as before. For now, use either an argument file or `--config`, not both. A run with an argument file cannot use `--set` or a config file that sets flags (the command line cannot be read until the argument file is expanded, so the files' settings cannot be layered correctly); it is refused with a message that says to move the argument file's contents into a config file. The one exception is a config file that adds no flag: on `lint`, a config file that holds only `rule.*` and the legacy lint keys adds no flag, so it still works next to an argument file; on `quality` the same holds for `rule.*` and `skip-rules`. The Windows wildcard recipe (`--rules manifold*`) is easier in a config file (`rules=manifold*`), which never passes through `java.exe`.
 
-**Safety.** No command writes over one of its own config files: `--output`, `--write-baseline`, the output directories of `outline` and `emit`, and `--shape-cache-file` are checked against every `--config` file, and the run stops before writing.
+**Safety.** No command writes over one of its own config files: `--output`, `--write-baseline`, the output directories of `outline` and `emit`, and `--shape-cache-file` are checked against every `--config` file, and the run stops before writing. Argument files (`@args.txt`) are not part of that check, so do not name one as an output: it would be overwritten.
 
 **Reports** show the command line as typed (`--config [file]`); the files' contents are not copied into a report.
 
 The commands that take no source roots (`rules`, `init-config`) and the single-file tools (`astdump`, `diagnose`) have no `--config`.
 
-**Embedding gslint.** Code that runs gslint from its own `main` or build has three routes, depending on how it builds its arguments:
-- It parses a command line with its own JCommander: call `ConfigFileExpander.expand(command, argsPrototype, argv)`, parse `getArgs()`, and, when its command line held an `@file` token, call `ConfigFileExpander.checkArgumentFileRun` after the parse, as `Main` does. The result also carries the notes and warnings (nothing is logged for you) and the keys no gslint flag used.
+**Embedding gslint.** Call the services (`LintService`, `QualityService`, ...). Bad input is an `IllegalArgumentException`, a failing environment (a report that cannot be written, a runtime that cannot start) an `IllegalStateException`, and a source file the compiler rejects an `InvalidSourceException` (with `--fail-on-invalid-source`, and always for `doctags`). `outline --print-sqlite-loader` and `quality --print-jq-examples` exist on the command line only. A tool that only adds flags to the gslint command line passes a `CommandExtension` to `Main.run` and needs none of the routes below; the README has a complete example. Otherwise there are three routes, depending on how the code builds its arguments:
+- It parses a command line with its own JCommander: call `ConfigFileExpander.expand(command, argsPrototype, argv)` (without it the flag keys in a `--config` file are silently ignored), parse `getArgs()`, and, when its command line held an `@file` token, call `ConfigFileExpander.checkArgumentFileRun` after the parse, as `Main` does. The result also carries the notes and warnings (nothing is logged for you) and the keys no gslint flag used.
 - It fills an arguments object itself: `ConfigFiles.newArgs(DuplicateArgs::new, sources)` returns a fresh object with the sources applied, so the wrapper's own assignments afterwards win (a list it appends to keeps the files' entries, a list it replaces does not). A source is a file or a `Properties` object the wrapper holds, for example defaults bundled in its own jar (`ConfigSource.of(name, props)`, put first so a team's file overrides it). Keys with a dot that are not `rule.*` (`acme.team=payments`) come back as unclaimed keys, so the wrapper reads its own settings from the same file.
 - It fills the arguments by hand and adds sources to `configSources`: every service applies their flag keys such as `min-tokens` first and warns about a key nobody uses, as the command line does. A field the wrapper changed keeps its value, a field still at its default takes the file's value, and a list gets the file's entries first. `LintService` and `QualityService` also apply the `rule.*` entries and `skip-rules` (for custom rules too).
+
+**Findings as objects.** `LintService.analyze(args[, hook])` runs the same rules, filters and gates as `lint` but prints nothing and writes no file. The `LintResult` holds the `LintReport`, the exit status, the text of a failed unresolved-type gate and the number of stale `--baseline` entries. Output options (`--format`, `--output`, `--formatter`, `--write-baseline`, `--prune-baseline`) are ignored. Build new arguments for each call, because settings from config files are merged into the object. `OutlineService`, `CountsService`, `DocTagsService` and `DuplicateService` have an `analyze` too.
+
+**Lists and errors for embedders.** `RulesService`, `InitConfigService` and `DiagnoseService` write what `rules`, `init-config` and `diagnose` print to a `Writer` you pass. `LintService.getAllRuleConfigKeys()` lists the rule settings as `RuleConfigKey` objects. `CommandErrors.describe(e)` turns an exception from any service into the line the command prints, with control characters escaped.
 
 ## Labeled includes: `--include label=pattern`
 
@@ -130,6 +134,104 @@ Every command that starts the Gosu runtime takes `--coercion standard|meta-type`
 java -jar gslint.jar lint --include src/main/gosu --src-root src/main/gosu --coercion standard
 ```
 
+## Suppressions with a date: `--suppression-config`
+
+`@SuppressWarnings("gslint:<rule>")` on a class, function, constructor or field silences one rule there. Metadata can follow the rule name, separated by semicolons:
+
+```gosu
+@SuppressWarnings("gslint:empty-catch;until=2027-03-01;ticket=PET-123;reason=retried by the caller")
+function closeQuietly(file : Closeable) { ... }
+
+@SuppressWarnings({"gslint:empty-catch;kind=accepted-risk", "gslint:null-return"})
+function findOwner(id : String) : Owner { ... }
+```
+
+| Key | Meaning |
+|---|---|
+| `until` | Last day the suppression is valid, as `yyyy-MM-dd` (years 2000 to 2100) |
+| `reason` | Free text; put it in double quotes when it contains a semicolon |
+| `kind` | `false-positive`, `accepted-risk` or `tech-debt` |
+| `ticket` | Issue key or URL |
+
+**After the `until` date the finding is reported again**, marked "(suppression expired 2027-03-01)", in JSON as `expiredSuppression`. No code has to change for that, so one commit can lint differently on different days. `lint` and `quality --lint` take `--suppression-config` to change it:
+
+- `expired=enforce` (default): as described above. The suppression is still valid on the date itself.
+- `expired=report`: the suppression keeps working, and the `expired-suppression` rule reports it. A run limited with `--rules` must list that rule too, otherwise it logs a warning.
+- `expired=ignore`: the date is information only.
+- `asOf=yyyy-MM-dd`: the date to use as today. The default is the machine's local date.
+- `maxDate=yyyy-MM-dd`: `malformed-suppression` reports a later `until` date. There is no limit by default.
+
+```bash
+java -jar gslint.jar lint --include src/main/gosu --src-root src/main/gosu --suppression-config expired=report,asOf=2027-03-02
+```
+
+An unknown key logs a warning; a bad value for a known key stops the run.
+
+**Sharing metadata.** Keep it in a constant and join it with `+`. Every suppression that uses the constant ends on the same day:
+
+```gosu
+class Suppressions {
+  public static final var PHASE1 : String = ";until=2027-03-01;ticket=PET-123;kind=tech-debt"
+}
+
+@SuppressWarnings("gslint:empty-catch" + Suppressions.PHASE1 + ";reason=retried by the caller")
+function closeQuietly(file : Closeable) { ... }
+```
+
+The constant must be `public static final var`, and is best kept in a class of its own: a constant in the annotated class can no longer be read when that class refers to a missing type. A template string (`"...${Suppressions.PHASE1}"`) does not work. When Gosu cannot evaluate the value, the whole annotation is ignored, rule name included. `malformed-suppression` reports that, except when a single value (no braces) does not compile at all, for example because the class of its constant is missing from the class path.
+
+**Mistakes** are reported by the `malformed-suppression` rule, which is on by default, but not in a run limited with `--rules` that leaves it out. The suppression itself keeps working, so one with an invalid `until` date never expires. Neither these findings nor the returned ones change the exit code by themselves.
+
+**When a date has passed and the source cannot change yet**, there are two ways out:
+
+- run with `--suppression-config expired=report`; or
+- put the finding in a baseline: `--write-baseline <file>`, narrowed with `--include` and `--rules` because it records every finding of the run, then `--baseline <file>`. With an existing baseline, add the new entry to it by hand. This also covers a suppression Gosu cannot evaluate.
+
+Metadata can only be written in the annotation, not in a baseline file, and gslint reads no annotation other than `@SuppressWarnings`.
+
+## Listing suppressed findings: `--show-suppressed`
+
+A lint report normally only counts the findings hidden by `@SuppressWarnings("gslint:<rule>")`. With `--show-suppressed` it also lists them, apart from the reported ones, each with the suppression that hides it. Reported findings, metrics and the exit code stay the same.
+
+```bash
+# Every suppression that hides something and ends before July 2027
+java -jar gslint.jar lint --include src/main/gosu --src-root src/main/gosu --show-suppressed --format json \
+  | jq '.files[] | .file as $f | .sourceSuppressedViolations[]? | select(.suppressed.until != null and .suppressed.until < "2027-07-01") | {$f, rule, line, suppressed}'
+```
+
+| Format | Where |
+|---|---|
+| `json` | `sourceSuppressedViolations` per file: the fields of a violation plus `suppressed`, with `scope` (`class`, `function`, `constructor`, `field`, or `anonymous` for a member of an anonymous class) and whichever of `kind`, `until`, `ticket` and `reason` were given. An `until` that is no valid date is in `untilAsWritten` instead |
+| `sarif` | Results with `suppressions: [{"kind": "inSource"}]`, and the `reason` as `justification` |
+| `text`, `markdown` | A block after the reported findings. Markdown gives it only the room left under `maxLength` and says how many are missing. Text leaves it out with `summaryOnly` or `countsOnly` |
+| `intellij` | Not listed |
+
+- **The suppressed total changes for a suppression on a whole class.** Without the option it counts as one, because the rule does not run on that class. With it, the rule runs and every hidden finding counts.
+- A class-level suppression still counts as one, with nothing listed, for a rule that collects data over the whole run (`RuleLifecycle`, `CrossFileRule`), and when the rule fails on the class, which logs a warning.
+- A suppression that hides nothing is not listed. Findings hidden by a baseline or by `--invalidates` are not either; JSON has them in `invalidatedViolations`.
+- `gslint:sanitizes` markers are not listed. `quality` does not have this option.
+
+### Every suppression in the source, with `outline`
+
+A suppression that hides nothing is missing from the list above. To take stock of what is written in the source, use `outline`: each `@SuppressWarnings` entry in `annotationDetails` has a `suppressionDetails` list with the rule (`token`), the `metadata` as written, the checked `until` date (`null` when there is none or it is not a real date from 2000 to 2100) and the `problems` in the value.
+
+```bash
+java -jar gslint.jar outline --include src/main/gosu --src-root src/main/gosu --output outline.json
+jq -c '.. | objects | select(has("annotationDetails")) | (.id // .fqn // .name) as $owner | .annotationDetails[].suppressionDetails[]? | {$owner, token, until, metadata}' outline.json
+```
+
+In a SQLite database (sqlite3 3.45 or newer) the same data is in `member_suppressions` and `class_suppressions`:
+
+```bash
+java -jar gslint.jar outline --print-sqlite-loader --output load.sql
+sqlite3 outline.db ".param set :src outline.json" ".read load.sql"
+# Expired on 2 March 2027: the until date itself is still valid
+sqlite3 outline.db "SELECT member_id AS owner, token, until, reason FROM member_suppressions WHERE until < '2027-03-02' UNION ALL SELECT fqn, token, until, reason FROM class_suppressions WHERE until < '2027-03-02'"
+```
+
+- The list says nothing about findings: whether a suppression hides one, or has expired, is for `lint` to tell.
+- Not included: a property setter's annotation when the getter is written out too, annotations inside anonymous classes, values over 500 characters and values after the 50th of one annotation (the entry then has `argsTruncated`), and annotations gslint cannot evaluate reliably (`argsUnreadable`, `argsUnreliable`). A property and its field share one annotation and both list it.
+
 ## Lint Markdown reports: `--report` and `--report-focus`
 
 When `lint` writes Markdown (`--format markdown`, `--format md`, or `--output md:<path>`), `--report <layout>` picks the document layout (ignored by other formats; an unrecognized layout exits 1 up front):
@@ -150,7 +252,20 @@ Markdown `--format-config` keys: `ruleSort=count|token` (default `count` in rule
 ### `quality`
 Produces a per-file risk score (0-N) by combining complexity, coupling (fan-in/fan-out), file size, doc coverage, and test coverage into one number. Where `lint` tells you what's specifically wrong on a line, `quality` tells you which files are the most expensive to maintain and change - every file gets a score even with zero lint violations. Supports `--auto-risk` (percentile-based weight calibration), `--rule-risk` (fold lint violations into the score), and rich filtering. With either inheritance flag on, the text (default and inheritance-groups), JSON and markdown (except `test-roi`) reports say how many types it skipped (`summary.inheritance` in JSON). `--fan-in-inheritance` credits a type's callers to its implementors, but only callers that make a dispatching call through it (a constant reader is not one) and not for ancestors that carry no behavior; `--fan-in-inheritance-exclude <glob,...>` skips chosen ancestors. `--include-inherited` adds the methods and complexity of Gosu supertypes in the scan set (a base that is not analyzed in the run, such as a library class or a file `--include`, `--exclude` or `--sample` leaves out, contributes nothing) and `--include-inherited-exclude <glob,...>` leaves out chosen bases, such as a shared base class every type extends. Like `coverage`, its test-coverage-related factors rely on the same test-file naming convention (or `--test-class-pattern`) to identify test files - a mismatch here skews the risk score, not just a coverage number. A `--jacoco-report` that is missing or not a JaCoCo report stops the run (exit 1) before anything is written, and every file the run writes (`--output`, baselines, `--generate-type-order`, `--prewarm-cache-file`, `--shape-cache-file`) is checked against the sources, the files it reads and its other outputs, so a mistyped path cannot overwrite them.
 
-`quality` also reads `rule.<rule>.<key>` entries and `skip-rules` from its `--config` files, the way `lint` does (see "Config files" above), so one `common.properties` can tune the lint pass of both commands. A file's `skip-rules` only narrows the lint pass when one runs; it never switches it on, so sharing a file with `lint` does not change a quality score. A `--rule-risk` rule runs even when a file or `--skip-rules` names it, and the report no longer lists such a rule as skipped.
+`quality` also reads `rule.<rule>.<key>` entries, `skip-rules` and the generated-code keys from its `--config` files, the way `lint` does (see "Config files" above), so one `common.properties` can tune the lint pass of both commands. A file's `skip-rules` only narrows the lint pass when one runs; it never switches it on, so sharing a file with `lint` does not change the score of a run without a lint pass. With one, a generated file gets no `--rule-risk` points, because no rule runs on it. A `--rule-risk` rule runs even when a file or `--skip-rules` names it, and the report no longer lists such a rule as skipped.
+
+The lint pass skips generated files as `lint` does (`@Generated`, `--skip-path-patterns`, `--generated-markers`), says how many it skipped, and lints them with `--include-generated`. Their metrics, coupling and duplicate detection always stay in the report. `--rule-severity` and `--rule-weight` work as in `lint` and do not change the risk score. A finding a rule reports for the whole run, for example on a `.properties` file, is listed under `runFindings` in the JSON report and in SARIF, and is never scored. Two differences from `lint` remain: `quality` does not analyze `.gst` and `.gsp` files, and the other lint-only flags such as `--try-harder` and `--mad-model` are not available.
+
+`quality --lint --lint-hook <class>` runs a `LintHook` in that lint pass, as `lint --lint-hook` does. It can register rules (which `--rules` and `--rule-risk` may then name), skip files, and drop or rewrite findings before they are scored. A file the hook skips keeps its metrics; if the hook aborts, the report is written without lint findings and the exit code is 1. A `lint-hook` key in a config file shared with `lint` works like the typed flag, so `quality` then needs `--lint` (or another flag that starts the lint pass).
+
+`quality --outline outline.json` also writes the document that `outline --cross-file --output outline.json` writes, from the same parse, so one run gives the scores, the lint findings and the outline:
+
+```bash
+java -jar $JAR quality --include src/ --src-root src/ --lint \
+    --format none --output json:quality.json --outline outline.json
+```
+
+The outline uses the defaults of the `outline` options that `quality` does not have, such as `--skip-trivial-members` and `--max-callee-refs`, even when a shared config file sets them. It covers every analyzed file, whatever `--limit`, `--min-risk` and the display filters show. Templates and programs (`.gst`, `.gsp`) are not in it. `--fan-in-inheritance` and `--reflect-util-coverage` also add their callers and references to it. Two files that define one type stop the run, as in `outline`, and `--sample` cannot be combined with it. A file that cannot be outlined is listed in `metadata.outlineRun` and logged, and does not change the exit code; an outline that cannot be written makes the run fail. It is written before the lint pass, so it exists even when a gate then fails the run. `--outline-hook <class>` runs an `OutlineHook` as `outline --outline-hook` does. Typed without `--outline` it is an error; an `outline-hook` key in a config file shared with `outline` is then ignored.
 
 `quality --format dot` and `--format ascii` draw the type dependency graph instead of the per-file table, which is the quickest way to see *why* a file is risky: what it depends on, what depends on it, and which classes sit in a dependency cycle (cycle members are red, the `--limit` highest-risk files are bold). Use `dot` for a picture of the whole code base or one area, and `ascii` for a small text diagram you can paste into a PR description or commit message. `--limit`, `--min-risk` and `--format-config` shape the graph, and `--output dot:deps.dot` or `--output ascii:deps.txt` writes one alongside another format.
 
@@ -192,6 +307,8 @@ Exports a structural JSON skeleton of each file - classes, members, line ranges,
 ```
 java -jar gslint.jar outline --include src/ --src-root src/ --output outline.json
 ```
+
+To get the quality report from the same run, use `quality --outline outline.json` (see `quality` above).
 
 Output is one `outlines` entry per file (trimmed here; real entries also carry hashes, complexity and call indexes). Each member has a stable `id` you can use to track it across runs:
 

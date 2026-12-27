@@ -1,5 +1,124 @@
 # gslint Changelog
 
+## 0.102.0 - 2026-12-27
+
+- Most rules now check the arguments of `super(...)` and `this(...)` when one statement follows the call
+- `complexity`, `quality`, `outline`, `counts`: a constructor's `super(...)` or `this(...)` call is now measured when one statement follows it
+- A `@Generated` method or nested class no longer makes `lint`, `outline` and `doctags` skip the whole file
+- `system-property-env-scope`: `System.Properties` is checked like `getProperties()`
+- `print-stack-trace`: a subclass's own overload, such as `printStackTrace(tag)`, is no longer flagged
+- `allowedPackages=*` now also covers files with no package
+- A member's `@SuppressWarnings` now works when missing types make two overloads look alike
+- Embedding: service `execute` returns a result object with `exitStatus()` instead of an `int`, and throws `IllegalStateException`, not `IOException`, for an unwritable report
+- Embedding: `run` is now `analyze` on `CountsService`, `DocTagsService` and `DuplicateService`, `OutlineService.runOutline` is now `execute`
+- Embedding: new `RulesService`, `InitConfigService`, `DiagnoseService` and print-free `LintService.analyze`; `OutlineService.analyze` ignores `--output` and `--output-dir`
+- Embedding: rule-config key methods, including `LintService.getAllRuleConfigKeys()` and `RuleConfiguration.printHelp`, use `RuleConfigKey` objects instead of string arrays
+- Embedding: `Main.run(argv, CommandExtension...)` adds wrapper flags to built-in commands; `CommandErrors.describe(e)` gives the error line a command prints
+- `--turbo-parse`: a rule result's `label()` is now the rule's display name, as without turbo
+- `--turbo-parse`: a rule that overflows the stack is recorded as a rule error instead of ending the whole run
+- `debug-only-catch`: a `continue` or `break` that leaves the catch block now counts as handling
+- A member-level `@SuppressWarnings` now works for more rules, such as `field-order` and `unused-private-member`
+- `coverage --jacoco-report`: property getters and setters that ran are now counted as tested
+- `quality --jacoco-report`: the missed branches of property getters and setters now count toward `coverageDebt`
+- `constants --inconsistent-usage`: constants with a value longer than 40 characters are now matched
+- `long-line`, `embedded-tab`, `excessive-newlines`, `hidden-unicode`: a member-level `@SuppressWarnings` now works
+- `field-order`: an annotated abstract property is no longer reported as a misplaced field
+- `counts`, `doctags`: errors on stderr now have the time and level prefix the other commands use
+- Errors and warnings that quote a config file or a flag value now show control characters as visible escapes
+
+## 0.101.0 - 2026-12-26
+
+- `map-returns-collection`: no longer flags a `map` because a nested lambda or anonymous class returns a collection
+- `threadlocal-static`, `prefer-stringbuilder`: no longer flag a missing type because its name or initializer contains "ThreadLocal" or "StringBuffer"
+- Rule API: logger, source-text and call-argument helpers moved from `RuleUtils` to `LoggerTypes`, `SourceText` and `CallArguments`; custom rules must update their imports
+- `quality --lint` and `--rule-risk`: generated files are skipped by the lint pass as in `lint`, with `--include-generated`, `--skip-path-patterns`, `--generated-markers` and `--generated-marker-scan-lines`; their metrics stay
+- `quality`: new `--rule-severity` and `--rule-weight`, as in `lint`; JSON violations carry a configured `weight`
+- `quality --lint`: findings a rule reports for the whole run appear in SARIF and in a new `runFindings` list in JSON, never scored
+- `quality --outline FILE`: also writes what `outline --cross-file --output FILE` writes, from the same parse; fails when two files define one type
+- `quality --outline-hook` and `QualityService.execute(args, lintHook, outlineHook)`: `OutlineHook`s take part in that document
+- `quality --outline` is experimental: `outline`'s other options, such as `--minify`, `--output-dir`, `--skip-trivial-members` and `--max-callee-refs`, are not supported yet and keep their defaults
+- `quality`: `QualityService.execute` treats a null `format` as `text` instead of failing after the analysis
+- `print-statement`, `print-stack-trace`, `system-exit`, `thread-sleep`, `process-spawn`: new `allowedPackages` and `allowedClasses` keys, for places such as a command line entry point
+- `system-property-env-scope`: `allowedClasses` now also allows the classes nested in an allowed class, including anonymous ones
+- `duplicate-branch-code`: quoted values for `minTokens`, `similarityThreshold` and `exactOnly` are no longer ignored
+- `too-many-args`, `missing-braces`, `hardcoded-hex-token`, `ambiguous-call-args`, `max-file-size`, `max-lines`: a whole-number key set by an embedder as a `Long` or a `Double` such as `50.0` is no longer ignored
+- `formatConfigKeys(format)` on `LintService`, `QualityService`, `ComplexityService`, `CoverageService`, `AstdumpService`, `CountsService` and `DocTagsService`: embedders can list the `--format-config` keys
+- `RULES.md`: rules with config keys but no code example, such as `long-line` and `max-lines`, now show their description and keys
+
+## 0.100.0 - 2026-12-23
+
+- `lint`: two files that declare the same type are each analyzed against their own code, with a warning
+- `--format-config` and `--rule-config` no longer crash on a value that is a single quote
+- `--rule-config`: a boolean key set to `1` is now read as true
+- `--turbo-parse`: rule config values keep `;` and quoted spaces from a config file
+- SARIF: a configured severity of `error`, `note` or `none` is now the result's level, instead of `warning`
+- SARIF, Markdown and IntelliJ output now say when a hook aborted the run and the results are incomplete
+- `empty-catch`, `empty-finally`: calling a block such as `onError(e)` now counts, so the handler is no longer flagged as empty
+- `debug-only-catch`: calling a block also counts, so a catch that logs at debug level and calls `onError(e)` is no longer flagged
+- `sql-injection`, `command-injection` and other taint rules: a sink inside the arguments of a block call is now reported
+- `wrong-null-guard-operator`: also reports calling a block that is null, as in `if (cb == null) { cb() }`
+- `unused-local`: the advice to keep the initializer now covers block calls, and no longer appears for a lambda
+- `redundant-block-code`: no longer flags a call that takes a block call's result
+- `outline --skip-trivial-members`: a function that calls a block is no longer treated as trivial
+- `floating-future`, `void-in-string-template`, `call-in-expansion`: calls of a block value are checked too
+- `constants`: a constant passed to a block is a method argument, not `OTHER` or a boolean `if` condition
+- `quality`: new `--lint-hook` and `QualityService.execute(args, hook)` run a `LintHook` in the embedded lint pass, so its rules, skips and rewritten findings count in scores, SARIF and baselines
+- `zip-slip`: a later assignment no longer lets an earlier check cover a second entry, and only `File` and `Path` methods count as canonicalization
+- `xxe-unsafe-factory`: also checks `super(..)` and `this(..)` arguments and `newDefaultInstance`, and hardening a same-named field or a local of another anonymous class method no longer counts
+- `malformed-suppression`: a missing type in a class no longer gets `@SuppressWarnings(TOKEN)` flagged when the constant `TOKEN` is `"unchecked"` or another non-gslint value
+- `eval-usage`: also flags `eval(...)` in annotation arguments
+- `unused-private-member`: no longer flags a member used only in an annotation or a default parameter value
+- `forbidden-types`: also checks code in the arguments of Gosu annotations
+- `gosu-restrictions`: also checks code inside a class's annotation arguments and classes nested in anonymous classes, and a suppression no longer hides a finding of another declaration on the same line
+- `gosu-restrictions`: checks more code in strings, `.gst` files, and more ways of using a member
+- `CrossFileRule`: a plain top-level `var` in a `.gsp` or `.gst` file is passed to `collect` once, not twice
+- `quality --rule-risk help`: lists experimental rules when `--enable-experimental-rules` is set
+- `@SuppressWarnings` on a property getter or setter of an anonymous class now suppresses its findings
+- Embedders: a config value starting with `@`, or `--`, no longer fails the run when your code already set that flag
+- Custom rules: a `double` config key with no default no longer crashes `lint` and `quality`, and a `boolean` one is no longer reported as `false`
+- As always: the taint engine is a best-effort, intra-procedural heuristic, not a sound or complete analysis - a clean scan is not a security guarantee, and the fixes above narrow known gaps rather than close them entirely
+
+## 0.99.0 - 2026-12-22
+
+- New rule `malformed-suppression`: `@SuppressWarnings("gslint:...")` with invalid metadata, no rule name or a value Gosu cannot evaluate; other values such as `"unchecked"` are ignored
+- New rule `expired-suppression`: `@SuppressWarnings("gslint:...")` whose `until` date has passed; silent unless `expired=report` is set
+- New rule `gosu-restrictions` (off by default): reports types, packages, members and language features that Gosu 1.18.18's `Restrictions` would reject, on any supported Gosu version
+- `@SuppressWarnings("gslint:<rule>;until=<yyyy-MM-dd>;reason=...")`: a suppression can carry `reason`, `until`, `kind` and `ticket`; after the `until` date the finding is reported again
+- `lint` and `quality`: new `--suppression-config` sets how passed dates are treated (`expired=enforce|report|ignore`), the date used as today (`asOf`) and the latest date allowed (`maxDate`)
+- `lint --show-suppressed` lists the findings hidden by `@SuppressWarnings` with their metadata, in JSON as `sourceSuppressedViolations` and in SARIF as `suppressions` of kind `inSource`
+- `outline`: `annotationDetails` of `@SuppressWarnings` gains `suppressionDetails` (rule, `until`, metadata and mistakes of each gslint value); the SQLite loader fills `member_suppressions` and `class_suppressions`
+- `dynamic-receiver`: also flags `dynamic.Dynamic` return types (interface and abstract methods included), explicit `as dynamic.Dynamic` casts and by-name access on a bean (`pet["Name"]`)
+- `lint` and `quality`: a misspelled rule config key (`long-line:maxLenght=100`, inline or in a `--config` file) now logs a warning with a suggestion instead of being silently ignored
+- `lint` and `quality`: a custom rule can be configured by the class name given in `--rules`, which was silently ignored
+- `lint`, `quality`, `coverage` and `outline --cross-file`: a subclass that overrides one half of a property is no longer given the superclass's findings, dependencies or calls for the other half
+- `lint --turbo-parse`: runs serially with a warning when a custom or lifecycle rule, `--additional-jars`(`-file`) or `--additional-default-packages` is used, instead of losing findings
+- `lint --turbo-parse` fix: experimental rules now run instead of reporting every file clean
+- `lint --turbo-parse` fix: findings keep their class and function (SARIF locations and fingerprints), and files keep the serial order
+- `quality --rule-risk`: accepts custom rules (token or class name) and experimental rules; a rule listed twice keeps the last value and logs a warning
+- `lint --invalidates` and `LintHook.getInvalidationRules()`: a custom rule can be named by its class name
+- Embedders: `QualityCalculator`, `QualitySummary`, `DuplicateTextFormatter`, `ConstantsTextFormatter`, `DocTagRecord`, `AstNode` and `ParsedFile` are now created with `X.builder(...)`
+- Embedders: `Branding.withSuppressionSlug("petstore")` makes `petstore:<rule>` work in `@SuppressWarnings` next to `gslint:<rule>`
+- Custom rules: `BaseRule.addUnlessSuppressed(...)` and `addUnlessSuppressedInAnonymousClass(...)` replace `countSuppressed()`
+
+## 0.98.0 - 2026-12-21
+
+- New rule `eval-usage`: flags `eval(...)` expressions, which compile and run a string as Gosu code at runtime
+- New rule `jvm-global-default-mutation`: `Locale.setDefault`, `TimeZone.setDefault` and `Locale.Default = ...` / `TimeZone.Default = ...`, which change a default every thread shares
+- `forbidden-types`: also checks parameter and return types, inferred locals, method-call receivers and field initializers
+- `forbidden-types`, `static-map-forbidden-type` and `annotated-base`: match whole names or `*` globs instead of substrings; prefix configs need a `*` (`java.io.Object*`)
+- `file-write`: also flags `new java.util.Formatter(...)` on a file name or `File`, and Gosu's `Map.writeToPropertiesFile`
+- `system-property-env-scope`: also restricts `Boolean.getBoolean`, `Integer.getInteger` and `Long.getLong`; new `denyAll` key flags every call and ignores the allowlist
+- `reflection-use`: also flags the `java.lang.invoke` method-handle API (`MethodHandles.lookup()`, `findVirtual`, `handle.invoke`)
+- `lint --rule-config help` and `init-config`: list the keys custom rules declare through `describeConfigKeys()`; `init-config` gains `--lint-hook` to register them
+- `coverage`: a bad `--test-class-pattern` now exits 1 with an error line instead of a stack trace
+- Custom rules: a token another rule holds, a missing `@RuleToken` or a missing no-arg constructor now fails at registration, and package-private rule classes run
+- Embedders: `astdump`, `complexity`, `constants`, `coverage`, `emit` and `duplicate` now have exit-free `*Service` classes (`AstdumpService`, `DuplicateCliService`, ...); `diagnose` and `init-config` are also exit-free
+- Embedders: command services apply flag keys from `configSources` (warning on unknown keys) and refuse invalid flag combinations (such as `--enable-shape-fallback` without additional jars) on programmatic `*Args`, matching the CLI
+- `outline`: the pipeline now lives in `OutlineService` (logged under `org.gslint.cmd.OutlineService`), and `OutlineCommand` is only the CLI adapter
+- CLI: `Main.run(String[])` returns the exit status and only `Main.main` calls `System.exit`; the `*Command.run` methods are gone, use `*Command.execute`
+- `.gsp` and `.gst`: a plain top-level `var` initializer is reported once instead of twice; `redundant-cast` and the other compiler-warning rules now also check `static`, `private` and annotated ones 
+- Added support for Gosu 1.18.18
+
 ## 0.97.0 - 2026-12-17
 
 - `lint` Markdown `--format-config`: new `locationStyle=path-line` prints rule-layout findings as `- path:line` with the message on the next line

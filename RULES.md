@@ -97,6 +97,8 @@ construct(foo : Foo) {
 **Note:** This rule only checks `this(...)` delegation calls,
 not `super(...)`, since parent constructors may have different signatures.
 
+A constructor with compile errors is skipped.
+
 </details>
 <details>
 <summary>dead-assignment examples</summary>
@@ -186,8 +188,9 @@ function example(item : Item) {
 }
 ```
 
-A reassignment inside a `using` block, or inside any other statement the walk does not
-name, also makes the earlier fact unknown.
+A reassignment inside a nested statement, such as a branch, a loop, a `try`, a
+`switch` or a `using` block, also makes the earlier fact unknown, whether or not
+it runs.
 
 ### Not flagged - break/continue does not prove non-null for the rest of the function
 ```gosu
@@ -382,6 +385,8 @@ construct(name : String, value : int) {
 }
 ```
 
+A constructor with compile errors is skipped.
+
 </details>
 <details>
 <summary>unused-local examples</summary>
@@ -458,7 +463,8 @@ class Example {
 }
 ```
 
-A use by an enclosing or nested class counts, and a call counts only for the overload it targets.
+A use by an enclosing or nested class counts, and so does one in an annotation or a default parameter
+value. A call counts only for the overload it targets.
 Fields that back a property are not reported. A class declaring `$getProperty`,
 `$setProperty`, `$invokeMethod` or a `Missing` form of these is skipped, as they
 can reach members by name. Interfaces and enums are not checked.
@@ -523,7 +529,7 @@ if (name != null) {
 }
 ```
 
-Checked accesses are those that throw on null: method calls, property reads and array access. Not
+Checked accesses are those that throw on null: method and block calls, property reads and array access. Not
 flagged: `x?.foo()`, static calls, `for (e in x)`, Java getter-style calls such as
 `getName()` (null-safe in Gosu), accesses inside a lambda, a variable assigned before the
 access, and unresolved types. Fields are compared only between adjacent operands, and only
@@ -546,12 +552,10 @@ too-late check covers locals and parameters within one `||` / `&&` chain.
 | `forbidden-extension` | Flags classes that extend a final or SPI-sealed Java base class directly. |
 | `forbidden-imports` | Flags uses statements that import types from forbidden packages (supports wildcards like 'sun.*'). Requires 'packages' config key. *(disabled by default - activate with `--enable-rules forbidden-imports`)* |
 | `forbidden-types` | Flags configured forbidden types in fields, locals, parameters, return types, instantiations and call receivers. *(disabled by default - activate with `--enable-rules forbidden-types`)* |
-| `hardcoded-crypto-key` | Flags string literals passed to SecretKeySpec, PBEKeySpec, DESedeKeySpec, or IvParameterSpec constructors. |
 | `logger-static` | Flags logger fields that are not static (should be shared across instances). |
 | `logger-string-arg` | Flags logger fields whose initializer passes a string literal argument (prefer class references or type tokens). |
 | `missing-override-modifier` | Flags a method or property accessor that replaces an inherited member, or implements an interface method, without 'override'. Disabled by default. *(disabled by default - activate with `--enable-rules missing-override-modifier`)* |
 | `mutable-static-field` | Flags non-final static var fields, a shared-state concurrency hazard. Disabled by default. *(disabled by default - activate with `--enable-rules mutable-static-field`)* |
-| `null-cipher` | Flags new NullCipher() instantiation - a no-op debugging stub that silently disables all encryption. |
 | `prefer-stringbuilder` | Flags StringBuffer usage; prefer StringBuilder which avoids unnecessary synchronization in single-threaded code. |
 | `public-field` | Flags public instance fields; prefer private fields with public getter/setter. |
 | `raw-type` | Flags use of raw generic types without type parameters (e.g., 'List' instead of 'List<T>'). |
@@ -566,6 +570,20 @@ too-late check covers locals and parameters within one `||` / `&&` chain.
 | `too-many-args` | Flags functions with more than the configured number of parameters (default: 5). |
 | `unused-uses` | Flags a uses statement whose type name never appears elsewhere in the file. |
 
+<details>
+<summary>annotated-base details</summary>
+
+Flags classes that extend or implement types marked with specified annotations
+(e.g. `@Deprecated`, `@NonProductionUseOnly`), at any depth of the supertype and
+interface hierarchy. The rule does nothing until the annotations are configured:
+`--rule-config annotated-base:annotations=Deprecated,NonProductionUseOnly`
+
+Names match whole annotation names: a simple name (`Deprecated`) in any package, a
+qualified name (`java.lang.Deprecated`, which does not match Gosu's
+`gw.lang.Deprecated`), or a glob with `*` (`Internal*`). `Internal`
+alone does not match `@InternalApi`.
+
+</details>
 <details>
 <summary>constructor-calls-overridable examples</summary>
 
@@ -777,6 +795,25 @@ class MyDigest extends MessageDigestSpi {
 
 </details>
 <details>
+<summary>forbidden-imports details</summary>
+
+Detects `uses` statements that import types from forbidden packages.
+
+Useful for enforcing architectural constraints, such as:
+
+  - Preventing use of internal APIs (e.g., `sun.*`)
+  - Enforcing isolation of modules (e.g., no servlet imports in core)
+  - Discouraging deprecated libraries (e.g., `javax.servlet.*`)
+
+Supports wildcard patterns with `*` (e.g., `java.awt.*`, `sun.misc.*`).
+
+Configuration: `--rule-config forbidden-imports:packages=sun.*,javax.servlet.*`
+
+This is an opt-in rule because forbidden packages are project-specific.
+If no packages are configured, a warning is logged once and the rule skips all processing.
+
+</details>
+<details>
 <summary>forbidden-types examples</summary>
 
 Flags configured forbidden types in declarations, instantiations and call receivers.
@@ -788,12 +825,13 @@ low-level security primitives, or framework-internal classes.
 Checked: field types and field initializers, local variables (written or inferred type, so
 a block local's type also covers its parameters), function and constructor parameters,
 function return types, `new` expressions, and the receiver of a method call
-(`Runtime.getRuntime()`, `openStream(bytes).readObject()`). A call on a local,
+(`Runtime.getRuntime()`, `openStream(bytes).readObject()`), also in the arguments of
+a Gosu annotation. A call on a local,
 parameter or field of this file that was already reported is not reported again, and one
 line reports each type once. A `for` loop or `catch` variable is not checked
 where it is declared, so each call on it is reported instead.
 
-Not checked: interface and abstract method signatures (they have no body), and static calls
+Not checked: the type of an annotation, interface and abstract method signatures (they have no body), and static calls
 on a type that does not resolve.
 
 Configuration:
@@ -816,8 +854,8 @@ An unresolved type is matched by the name written in source, so a type written a
 `Pet` does not match `com.example.petstore.Pet` when its jar is missing. List the
 simple name too if code is linted without the full classpath.
 
-If no `forbiddenTypes` are configured, the rule exits early and does not
-participate in processing.
+If no `forbiddenTypes` are configured, a one-time warning is logged and the rule
+reports nothing.
 
 ### Hierarchy-aware matching (opt-in)
 
@@ -835,33 +873,6 @@ function readPet(s : ObjectInputStream) : Object {
 // Compliant
 function readPet(s : InputStream) : int {
   return s.read()
-}
-```
-
-</details>
-<details>
-<summary>hardcoded-crypto-key examples</summary>
-
-Flags hardcoded string literals passed directly to cryptographic key construction APIs.
-
-A hardcoded cryptographic key or IV embedded in source code is exposed to anyone
-with access to the compiled JAR or repository history. There is no legitimate production
-use of a string literal as a key - keys must be loaded from a secrets manager, key store,
-or environment configuration at runtime.
-
-Targeted key-spec constructors: `SecretKeySpec`, `DESKeySpec`,
-`DESedeKeySpec`, `IvParameterSpec`, `PBEKeySpec`. A key held in a variable
-or constant (`KEY.getBytes()`) is not followed.
-
-```gosu
-// Noncompliant - key embedded as a string literal
-function aesKeyFail() : SecretKeySpec {
-  return new SecretKeySpec("mysupersecretkey16".getBytes(), "AES")
-}
-
-// Compliant - key loaded from external source
-function aesKeyPass(keyBytes : byte[]) : SecretKeySpec {
-  return new SecretKeySpec(keyBytes, "AES")
 }
 ```
 
@@ -942,25 +953,6 @@ The check ignores the field's type, so a `static var` holding a thread-safe obje
 such as `AtomicInteger` is still reported: the reference itself can be reassigned.
 A `static final` field holding a mutable object is not reported here; the type-based
 rules such as `static-hashmap` cover that.
-
-</details>
-<details>
-<summary>null-cipher examples</summary>
-
-Flags instantiation of `javax.crypto.NullCipher`, a no-op cipher that performs
-no encryption and has no legitimate production use.
-
-`NullCipher` extends `Cipher` and passes data through without modification.
-It is intended only for testing cipher pipeline wiring. Any code that constructs a
-`NullCipher` in non-test code silently disables all encryption on that path.
-
-```gosu
-// Noncompliant - no encryption performed
-var cipher = new NullCipher()
-
-// Compliant - use a real cipher
-var cipher = Cipher.getInstance("AES/GCM/NoPadding")
-```
 
 </details>
 <details>
@@ -1429,8 +1421,9 @@ because they contain a method call, but the exception is still effectively swall
 }
 ```
 
-An empty block is left to `empty-catch`. A `throw`, `return`, assignment or
-any other call makes the block meaningful; a variable declaration alone does not. A receiver counts
+An empty block is left to `empty-catch`. A `throw`, `return`,
+assignment or any other method or block call makes the block meaningful, as does a
+`continue` or `break` that leaves the block; a variable declaration alone does not. A receiver counts
 as a logger when a word of its type name (or of the receiver's name, if the type does not resolve)
 is "log", "logger" or "logging", so a `Dialog` or `ProductCatalog` does not.
 
@@ -1439,8 +1432,8 @@ is "log", "logger" or "logging", so a `Dialog` or `ProductCatalog` does not.
 <summary>empty-catch examples</summary>
 
 Flags `catch` blocks that do not handle the exception: empty ones, and ones holding only
-variable declarations (`var msg = e.getMessage()`). A throw, return, continue, break, method call
-statement or assignment counts as handling.
+variable declarations (`var msg = e.getMessage()`). A throw, return, continue, break, method or block
+call statement or assignment counts as handling.
 
 **Configuration**; only comments inside the braces count:
 
@@ -1480,7 +1473,7 @@ it should either perform cleanup (close a resource, update state, log) or be rem
 
 **What counts as meaningful:**
 
-  - Any method call - e.g. `stream.close()`, `logger.info(...)`
+  - Any method or block call - e.g. `stream.close()`, `logger.info(...)`
   - Any assignment - e.g. updating a flag or field
   - `throw` or `return` (unusual in finally but still meaningful)
 
@@ -1605,7 +1598,8 @@ Flags calls to `Throwable.printStackTrace()`, which writes the stack trace
 directly to `System.err` and bypasses any configured logging framework. The
 receiver must resolve to `java.lang.Throwable` (or a subtype), or be the parameter of a
 `catch` whose exception type does not resolve - a domain type
-that happens to define its own `printStackTrace()` method is not flagged.
+that happens to define its own `printStackTrace()` method is not flagged, and neither is an
+overload a subclass adds with other parameters, such as `printStackTrace(tag : String)`.
 
 In production code, stack traces should be passed to a logger so that they
 respect log-level configuration, go to the correct appender/sink, and are
@@ -1623,6 +1617,16 @@ sends output to stderr regardless of whether debug logging is enabled.
   log.error("operation failed", e)
 }
 ```
+
+Config, for code where these calls are intended, such as a command line tool (both empty by default):
+
+  - `allowedPackages` - comma-separated glob patterns matched against the package name
+  - `allowedClasses` - comma-separated glob patterns matched against the class name,
+      fully-qualified or simple. Classes nested in an allowed class, named or anonymous, are
+      allowed too. A program is allowed by its file name.
+
+A `*` matches any text, but the dot before it is literal: `petstore.cli.*` covers
+subpackages only, and `petstore.cli*` covers `petstore.cli` as well.
 
 </details>
 <details>
@@ -1652,6 +1656,28 @@ Catch blocks that wrap the exception before rethrowing are not flagged:
   throw new RuntimeException("context", ex)   // OK - adds wrapping
 }
 ```
+
+</details>
+<details>
+<summary>too-many-throws details</summary>
+
+Flags functions that throw more than 3 distinct
+exception types in their body.
+
+A function that throws many different exception types has a complex,
+hard-to-handle API. Callers must anticipate and handle each type separately,
+and the function itself is often doing too much work. The recommended fix is
+to split the function or introduce a common exception base type.
+
+Types are counted by identity: the fully qualified name of each `throw`
+expression's static type, for `throw new X()`, `throw e` and
+`throw wrap(e)` alike. Two classes that share a simple name in different packages
+are two types, and one type thrown under its simple and its qualified spelling is one. All
+throws whose type does not resolve share a single "unresolved" entry, so a partial classpath
+cannot inflate the count. Gosu has no `throws` clause; the rule counts the types that
+the function body throws.
+
+Configuration: `--rule-config too-many-throws:maxThrows=5`
 
 </details>
 
@@ -1809,9 +1835,7 @@ Flags boolean expressions with too many `and`/`or` operators.
 
 Each `and` or `or` operator in a single condition is counted.
 When the count exceeds 3 the expression is
-flagged. The threshold is configurable via `configure(Map)` with key
-`"maxOperators"`, or via the CLI flag
-`--rule-config complex-boolean:maxOperators=2`.
+flagged. Set the threshold with `--rule-config complex-boolean:maxOperators=2`.
 
 Checked statement types: `if` / `else if`, `while`, `do-while`,
 `switch` (discriminant), `return`, local `var` initializers, and
@@ -2332,8 +2356,7 @@ a collection's `contains()`, a `switch`, or a lookup table.
 
 Each comparison contributes 1 to the count regardless of how the
 sub-results are combined. 3 is the default
-threshold; override via `configure(Map)` with key
-`"maxComparisons"`, or via the CLI flag
+threshold; override it with
 `--rule-config too-many-comparisons:maxComparisons=N`.
 
 Comparisons inside lambda bodies do NOT count toward the enclosing
@@ -2355,6 +2378,21 @@ if ({200, 201, 204, 304}.contains(code)) { ... }
 Configuration: `maxComparisons` (default 3) and `ignoreNullChecks` (boolean, default
 `false`). With `ignoreNullChecks=true` a comparison against `null` is not counted, and
 the count in the message and in the metric leaves it out too.
+
+</details>
+<details>
+<summary>too-many-returns details</summary>
+
+Flags functions that contain more than 5 return
+statements.
+
+Multiple return points make control flow harder to follow and complicate
+reasoning about invariants, resource cleanup, and post-conditions. The
+recommended fix is to restructure the function using guard clauses or to
+extract sub-functions - keeping each function to a single logical exit point
+wherever practical.
+
+Configuration: `--rule-config too-many-returns:maxReturns=3`
 
 </details>
 <details>
@@ -2402,12 +2440,13 @@ while (!queue.empty()) { // OK: computed condition
 | `deprecated-override` | Flags Gosu overrides of @Deprecated methods (Java, or Gosu with checkGosuDeprecated). |
 | `deprecated-usage` | Flags calls to or reads of @Deprecated methods or fields, or construction of @Deprecated classes. |
 | `duplicate-null-check` | Flags redundant null checks on the same variable in the same code path. |
-| `dynamic-receiver` | Flags method calls, property accesses, and declarations whose type is dynamic.Dynamic - they bypass type-based lint and taint analysis. *(disabled by default - activate with `--enable-rules dynamic-receiver`)* |
+| `dynamic-receiver` | Flags method calls, property accesses, and declarations whose type is dynamic.Dynamic, and by-name property access on a bean - they bypass type-based lint and taint analysis. *(disabled by default - activate with `--enable-rules dynamic-receiver`)* |
 | `enhancement-chain-simplify` | Suggests firstWhere, countWhere or hasMatch for where(...).first(), where(...).Count and where(...).HasElements. *(disabled by default - activate with `--enable-rules enhancement-chain-simplify`)* |
 | `equals-hashcode-contract` | Flags classes that override equals() without hashCode() (or vice versa), or overload equals with a non-Object parameter. |
 | `equals-self-comparison` | Flags this == o inside equals(Object): in Gosu == calls equals(), so any other object recurses until the stack overflows. |
 | `exception-as-string` | Flags explicit 'e as String' casts on Throwable subtypes - use getMessage() or pass the exception to the logger directly. |
 | `expensive-construction-in-loop` | Flags SimpleDateFormat, MessageDigest, DocumentBuilderFactory and ObjectMapper instances created inside a loop. |
+| `expired-suppression` | Flags @SuppressWarnings("gslint:...") annotations whose until date has passed; reports only with --suppression-config expired=report. |
 | `explicit-gc` | Flags System.gc() and Runtime.getRuntime().gc() calls (the JVM should manage GC; explicit calls cause unpredictable pauses). |
 | `file-write` | Flags filesystem write operations that may fail on environments with restricted file-write access. |
 | `float-equality` | Flags == and != comparisons on float/double values; use an epsilon tolerance or BigDecimal instead. |
@@ -2416,8 +2455,6 @@ while (!queue.empty()) { // OK: computed condition
 | `format-arg-count` | Flags String.format() calls where placeholder count does not match argument count. |
 | `frozen-log-level` | Flags static fields set from a logger level check (e.g. static var x = LOG.DebugEnabled), which freezes the log level. |
 | `future-get` | Flags Future.get() calls with no timeout argument (blocks the thread indefinitely). |
-| `gson-unsafe-type-dispatch` | Flags custom Gson deserializers that read a JSON type label and resolve classes dynamically from it. |
-| `hardcoded-hex-token` | Flags string literals containing long, high-entropy runs that may be hardcoded secrets or tokens. |
 | `hardcoded-ip-address` | Flags string literals containing a hardcoded IPv4 or IPv6 address; use configuration instead. |
 | `hardcoded-line-separator` | Flags hardcoded "\n", "\r", or "\r\n" string literals; use System.lineSeparator() for portability. |
 | `hardcoded-uuid` | Flags string literals matching UUID shapes (canonical 8-4-4-4-12 dashed form or 32-char compact hex). |
@@ -2425,13 +2462,9 @@ while (!queue.empty()) { // OK: computed condition
 | `immutable-collection-null` | Flags null arguments passed to immutable collection factories ('List.of', 'Set.of', 'Map.of'). |
 | `incompatible-equality` | Flags == or != between types the compiler rejects, such as String == Integer or int == null. *(disabled by default - activate with `--enable-rules incompatible-equality`)* |
 | `indexed-removal` | Flags 'list.remove(i)' by index during for-each iteration (causes element skipping). |
-| `inline-collection-call` | Flags method calls made directly on an inline collection or map literal  |
-| `insecure-random` | Flags 'new java.util.Random()' - use SecureRandom for security-sensitive randomness. |
-| `insecure-tls` | Flags SSLContext.getInstance() requests for deprecated protocol versions (SSLv2, SSLv3, TLSv1, TLSv1.1). |
-| `insecure-tls-trust` | Flags classes implementing HostnameVerifier or X509TrustManager, which are commonly used to disable TLS validation. |
+| `inline-collection-call` | Flags method calls made directly on an inline collection or map literal ({'a','b'}.contains(...)), which allocates a throwaway object on every execution. |
 | `integer-division-to-floating` | Flags var declarations of type double/float whose initializer divides two integral operands, silently truncating the result before it is widened. |
 | `interval-boundary-confusion` | Flags inclusive (..) ranges with .size()/.length upper bound - likely needs exclusive (..\|). |
-| `jackson-default-typing` | Flags ObjectMapper.enableDefaultTyping() and activateDefaultTyping() calls that allow gadget-chain deserialization attacks. |
 | `java-final-override` | Flags Gosu overrides of final Java methods. |
 | `java-style-cast` | Flags a Java-style cast like (String) o; in Gosu the cast is 'o as String'. |
 | `jdk-clock-read` | Flags 'new Date()', Calendar.getInstance(), java.time now(), JVM-backed Clock factories and System.currentTimeMillis() passed into a date, so JDK date construction is visible. Disabled by default. *(disabled by default - activate with `--enable-rules jdk-clock-read`)* |
@@ -2439,9 +2472,10 @@ while (!queue.empty()) { // OK: computed condition
 | `lock-not-in-finally` | Flags lock() calls in a try body whose finally block is missing or lacks a matching unlock(); deadlock risk. |
 | `log-entry-exit` | Flags trace/debug entry and exit log calls at function boundaries. |
 | `malformed-string-interpolation` | Flags string interpolation with mismatched or incorrect syntax. |
+| `malformed-suppression` | Flags @SuppressWarnings("gslint:...") annotations with invalid metadata, no rule name, or a value that cannot be evaluated. |
 | `manual-stream-copy` | Flags loops containing both read() and write() calls; use a stream copy utility instead. |
 | `map-returns-collection` | Flags 'map()' operations that return nested collections that could be flattened with 'flatMap()'. |
-| `no-base-to-string` | Flags explicit .toString() calls, string interpolation, and string concatenation  |
+| `no-base-to-string` | Flags explicit .toString() calls, string interpolation, and string concatenation on a type that never overrides Object.toString(). |
 | `null-to-empty-string` | Flags 'str != null ? str : ""' patterns; use 'str ?: ""' instead. |
 | `precision-loss-narrowing-cast` | Flags narrowing casts and implicit coercions to int/Integer from wider types (long, float, double, BigInteger, BigDecimal) that silently lose precision. |
 | `prefer-object-utils` | Flags null-check chains and null defaults that a single ObjectUtils call can replace. |
@@ -2463,8 +2497,6 @@ while (!queue.empty()) { // OK: computed condition
 | `typeof-equality` | Flags 'typeof x == Foo', an exact-type test where 'x typeis Foo' (which also accepts subtypes) is usually meant. *(disabled by default - activate with `--enable-rules typeof-equality`)* |
 | `unguarded-log-call` | Flags log.debug() and log.trace() calls not wrapped in isDebugEnabled()/isTraceEnabled() guards. |
 | `unsafe-static-formatter` | Flags static SimpleDateFormat/DateFormat fields; these are thread-unsafe and should be instance-level or use java.time.format.DateTimeFormatter. *(disabled by default - activate with `--enable-rules unsafe-static-formatter`)* |
-| `xxe-unsafe-factory` | Flags DocumentBuilderFactory, SAXParserFactory, XMLInputFactory, TransformerFactory and SchemaFactory instances that are not hardened against XXE - they resolve external entities by default. |
-| `zip-slip` | Flags ZipEntry.getName() used as a file path without canonicalization, enabling directory traversal via crafted ZIP archives. |
 
 <details>
 <summary>bigdecimal-constant examples</summary>
@@ -2493,6 +2525,20 @@ new BigDecimal("3.14")    // no named constant for 3.14
 new BigDecimal(someVar)   // not a literal
 BigDecimal.ZERO           // already using the constant
 ```
+
+</details>
+<details>
+<summary>bitshift details</summary>
+
+Detects bitshift operations (`<<`, `>>`, `>>>`).
+Bitshift operations can be error-prone and are often a sign of low-level bit manipulation
+that may not be suitable for high-level business logic.
+
+Configuration:
+
+  - `allowHashCode` (boolean, default `false`) - when `true`, bitshift
+      operations inside a `hashCode` function are not flagged. Bitshifts are occasionally
+      used in manual `hashCode` implementations for fast multiplication alternatives.
 
 </details>
 <details>
@@ -2579,13 +2625,20 @@ LOG.debug("World")
 
 ### Not flagged
 ```gosu
-LOG.debug("only one")          // OK: single call, no run
+// Single call (no run)
+LOG.debug("only one")
+
+// Level change breaks run
 LOG.debug("step")
-LOG.info("done")               // OK: level change breaks run
+LOG.info("done")
+
+// Different logger breaks run
 LOG1.debug("a")
-LOG2.debug("b")                // OK: different logger breaks run
+LOG2.debug("b")
+
+// Non-log statement breaks run
 LOG.debug("before")
-doSomething()                  // OK: non-log statement breaks run
+doSomething()
 LOG.debug("after")
 ```
 
@@ -2813,11 +2866,12 @@ conditions of one `if`/`else if` chain.
 Flags method calls, property accesses, and variable declarations whose type resolves
 to `dynamic.Dynamic`. In security-sensitive codebases, dynamic receivers can
 silently bypass type-based lint rules (taint analysis, forbidden-class checks) because
-the receiver's real class is erased to Gosu's dynamic-type singleton.
+the receiver's real class is not known.
 
-Six locations are flagged independently:
+These are flagged independently:
 
-  - Function and constructor parameters declared as `dynamic.Dynamic`
+  - Function and constructor parameters declared as `dynamic.Dynamic`, and function and
+      property getter return types, also on interface and abstract methods
   - Class-level fields declared as `dynamic.Dynamic`
   - Local variables (including those inside constructor bodies) declared as `dynamic.Dynamic`
   - Method calls whose receiver resolves to `dynamic.Dynamic`
@@ -2825,6 +2879,11 @@ Six locations are flagged independently:
   - A `dynamic.Dynamic`-typed value assigned into a variable, local, or field declared
       with a concrete (non-dynamic, non-`Object`) type - a var initializer, a plain
       reassignment, or a member/field assignment
+  - Explicit casts: `x as dynamic.Dynamic`
+  - Associative property access on a bean, read or written: `pet["Name"]`. The property is
+      looked up by name at run time, so the compiler cannot check it. Indexing a map, a list, an
+      array or a `dynamic.Dynamic` value is not flagged, nor is a receiver that may only
+      look like a bean because a type does not resolve.
 
 ```gosu
 // Noncompliant
@@ -2834,7 +2893,11 @@ obj.exec(cmd)
 // Noncompliant - unsafe assignment: dynamic value flows into a concretely-typed local
 var result : String = obj.exec(cmd)
 
+// Noncompliant - the property name is only checked at run time
+var month = birthDate["month"]
+
 // Compliant
+var sameMonth = birthDate.Month
 var proc : Runtime = Runtime.getRuntime()
 proc.exec(cmd)
 
@@ -2842,7 +2905,7 @@ proc.exec(cmd)
 var anyResult : Object = obj.exec(cmd)
 ```
 
-Token: `dynamic-receiver` (off by default; opt-in via `--rules dynamic-receiver`).
+Token: `dynamic-receiver` (off by default; opt-in via `--enable-rules dynamic-receiver`).
 
 </details>
 <details>
@@ -2863,7 +2926,7 @@ var any = items.hasMatch(\ i -> i.Active)
 ```
 
 The single call states the intent and stops at the first match instead of building a
-filtered result. Each pair was compared at runtime and gives the same result for empty
+filtered result. Both forms of each pair give the same result for empty
 collections, null elements and a null receiver, with one deliberate difference: `where`
 runs the condition on every element, while `firstWhere` and `hasMatch` stop at the
 first match. A condition that throws for a later element, or has side effects, therefore behaves
@@ -3010,6 +3073,31 @@ var fmt = new SimpleDateFormat("yyyy-MM-dd")
 for (order in orders) {
   print(fmt.format(order.Date))
 }
+```
+
+</details>
+<details>
+<summary>expired-suppression examples</summary>
+
+Flags `@SuppressWarnings("gslint:...")` annotations whose `until` date has passed, when the
+run uses `--suppression-config expired=report`. Values for other tools, such as
+`"unchecked"`, are ignored. Without that setting the rule reports nothing: by default
+an expired suppression simply stops working, and the finding it hid is reported again.
+
+Use the setting when a passed date must not bring findings back, for example shortly before a
+release. The suppressions keep working, and this rule lists the ones to clean up, including those that
+no longer hide anything. A run limited with `--rules` must list this rule too; without it such a
+run only logs a warning.
+
+A suppression is still valid on the `until` date itself. Today is the machine's local date,
+unless `asOf=yyyy-MM-dd` is set. The findings do not change the exit code by themselves.
+
+```gosu
+// Noncompliant from 2027-03-02 on
+@SuppressWarnings("gslint:empty-catch;until=2027-03-01")
+
+// Compliant: fixed and removed, or given a new date
+@SuppressWarnings("gslint:empty-catch;until=2027-09-01")
 ```
 
 </details>
@@ -3270,72 +3358,6 @@ var result = future.get(5, TimeUnit.SECONDS)
 
 </details>
 <details>
-<summary>gson-unsafe-type-dispatch examples</summary>
-
-Flags custom Gson deserializers that read a type label from JSON and resolve classes dynamically.
-A `get("type")` on a receiver known to be something other than Gson, such as a `Map`, is
-not counted.
-
-Gson is safe by default - it does not provide a built-in feature equivalent to Jackson
-default typing. The risk appears only when application code recreates polymorphic type
-dispatch manually, typically by reading a JSON field such as `"type"` and feeding it
-into `Class.forName(...)` or another dynamic type lookup API before delegating back to
-Gson for object construction.
-
-```gosu
-// Noncompliant - untrusted JSON controls which class is instantiated
-class UnsafeDeserializer implements JsonDeserializer {
-  function deserialize(json : JsonElement, typeOfT : Object, context : JsonDeserializationContext) : Object {
-    var obj = json.getAsJsonObject()
-    var className = obj.get("type").getAsString()
-    var clazz = Class.forName(className)
-    return context.deserialize(obj.get("data"), clazz)
-  }
-}
-
-// Compliant - external labels map to an explicit allowlist
-class SafeDeserializer implements JsonDeserializer {
-  function deserialize(json : JsonElement, typeOfT : Object, context : JsonDeserializationContext) : Object {
-    var obj = json.getAsJsonObject()
-    var kind = obj.get("type").getAsString()
-    var allowed = {"user" -> String, "order" -> Integer}
-    var clazz = allowed.get(kind)
-    return context.deserialize(obj.get("data"), clazz)
-  }
-}
-```
-
-</details>
-<details>
-<summary>hardcoded-hex-token examples</summary>
-
-Flags string literals containing a long, high-entropy alphanumeric run that looks like a hardcoded
-API token, key or secret, including one after a provider prefix such as `sk_live_` or
-`ghp_`. A run needs at least one letter and enough digits. Literals containing `"://"`
-are skipped as URLs. The message shows only a short prefix, so it does not leak the secret.
-
-Configurable via `--rule-config`:
-
-  - `minLength` - minimum run length (default `20`)
-  - `entropyThreshold` - minimum Shannon entropy in bits/char (default `4.0`;
-      about 3.5 also catches hex tokens, MD5s and UUIDs)
-  - `minDigitRatio` - minimum share of digits in a run (default `0.10`)
-  - `ignorePureHex` - skip runs made only of hex digits, such as digests and git SHAs
-      (default `false`)
-
-```gosu
-// Noncompliant
-var stripe = "fake_key_4eC39HqLyjWDarjtT1zdp7dc"
-var bare   = "AbCdEf1234GhIjKl5678MnOpQrSt"
-
-// Compliant
-var magic    = "DEADBEEFCAFEBABEDEADBEEF"     // low entropy
-var name     = "getUserAccountByEmailAddress" // no digits
-var shortVal = "a3f9b2c1"                     // too short
-```
-
-</details>
-<details>
 <summary>hardcoded-ip-address examples</summary>
 
 Flags string literals that contain a hardcoded IPv4 or IPv6 address.
@@ -3554,97 +3576,6 @@ is left alone.
 
 </details>
 <details>
-<summary>insecure-random examples</summary>
-
-Flags instantiation of `java.util.Random`.
-
-`java.util.Random` uses a linear congruential generator whose output is
-predictable given a few observed values. It must not be used for:
-
-  - Security tokens, session IDs, CSRF tokens, or any secret material
-  - Password generation or cryptographic key derivation
-  - Lottery / gambling / fair-draw scenarios
-
-Use `java.security.SecureRandom` instead. For high-throughput non-security
-randomness (e.g. load-balancing jitter), `java.util.concurrent.ThreadLocalRandom`
-is a faster alternative that at least avoids the shared-state contention of
-`java.util.Random`.
-
-```gosu
-// Noncompliant
-var rng = new Random()
-var token = Long.toHexString(rng.nextLong())
-
-// Compliant
-var rng = new SecureRandom()
-var token = Long.toHexString(rng.nextLong())
-```
-
-</details>
-<details>
-<summary>insecure-tls examples</summary>
-
-Flags `SSLContext.getInstance()` called with a deprecated protocol version.
-
-The argument may be a literal or a constant. `"SSL"` is flagged too.
-Protocol versions SSLv2, SSLv3, TLSv1, and TLSv1.1 have known cryptographic
-vulnerabilities (POODLE, BEAST, CRIME) and are deprecated by RFC 8996. Code that
-explicitly requests one of these protocols downgrades security regardless of the
-JVM's platform defaults. Use `TLSv1.2` or `TLSv1.3`.
-
-```gosu
-// Noncompliant - deprecated protocol versions
-SSLContext.getInstance("SSLv3")   // POODLE
-SSLContext.getInstance("TLSv1")   // BEAST / deprecated RFC 8996
-SSLContext.getInstance("TLSv1.1") // deprecated RFC 8996
-
-// Compliant
-SSLContext.getInstance("TLSv1.2")
-SSLContext.getInstance("TLSv1.3")
-```
-
-</details>
-<details>
-<summary>insecure-tls-trust examples</summary>
-
-Flags classes that implement `HostnameVerifier` or `X509TrustManager`, and blocks
-used as a `HostnameVerifier`,
-both of which are commonly overridden to disable TLS certificate and hostname
-validation - a critical security vulnerability.
-
-A custom `HostnameVerifier` that returns `true` unconditionally or
-a `X509TrustManager` with empty `checkServerTrusted` / `checkClientTrusted`
-methods will silently accept any certificate or hostname, making the TLS connection
-trivially vulnerable to man-in-the-middle attacks.
-
-### Transitive interface detection (opt-in)
-
-By default, only a class's own direct interfaces are checked - a class that inherits
-`HostnameVerifier`/`X509TrustManager` through a superclass rather than
-implementing it directly is not flagged. Set `checkTransitiveInterfaces=true` to also
-check the class's supertype:
-`--rule-config insecure-tls-trust:checkTransitiveInterfaces=true`
-
-```gosu
-// Noncompliant - accepts any hostname
-class TrustAllVerifier implements HostnameVerifier {
-  function verify(host : String, session : SSLSession) : boolean { return true }
-}
-
-// Noncompliant - accepts any certificate
-class TrustAllManager implements X509TrustManager {
-  function checkClientTrusted(chain : X509Certificate[], authType : String) {}
-  function checkServerTrusted(chain : X509Certificate[], authType : String) {}
-  function getAcceptedIssuers() : X509Certificate[] { return null }
-}
-
-// Compliant - use the system default trust manager
-var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
-tmf.init(null)
-```
-
-</details>
-<details>
 <summary>integer-division-to-floating examples</summary>
 
 Flags `var` declarations with a floating-point type (`double`/`float`)
@@ -3693,30 +3624,6 @@ for (i in 0..|items.size()) { ... }
 
 // GOOD - 1-based positions, the inclusive end is the last item
 for (n in 1..items.size()) { use(items.get(n - 1)) }
-```
-
-</details>
-<details>
-<summary>jackson-default-typing examples</summary>
-
-Flags `ObjectMapper.enableDefaultTyping()`, `activateDefaultTyping()` and
-`setDefaultTyping()` calls, on a mapper or a mapper builder,
-that enable polymorphic deserialization and open gadget-chain attack vectors.
-
-Default typing instructs Jackson to embed Java class names in serialized JSON and
-reconstruct arbitrary class instances during deserialization. An attacker who controls
-the input JSON can trigger instantiation of any class on the classpath, enabling
-remote code execution via gadget chains (CVE-2017-7525 and related CVEs).
-
-```gosu
-// Noncompliant - any class on the classpath can be instantiated
-var mapper = new ObjectMapper()
-mapper.enableDefaultTyping()
-mapper.activateDefaultTyping(validator)
-
-// Compliant - no default typing; use explicit @JsonTypeInfo annotations instead
-var mapper = new ObjectMapper()
-var result = mapper.writeValueAsString(obj)
 ```
 
 </details>
@@ -3992,6 +3899,71 @@ var msg = "Value is " + value
 
 </details>
 <details>
+<summary>malformed-suppression examples</summary>
+
+Flags `@SuppressWarnings("gslint:...")` annotations with a mistake in them. Values for other
+tools, such as `"unchecked"`, are ignored. A suppression names one rule and can carry metadata
+after a semicolon:
+
+```gosu
+// Noncompliant
+@SuppressWarnings("gslint:empty-catch;until=2027-3-1")          // not a yyyy-MM-dd date
+@SuppressWarnings("gslint:empty-catch;untill=2027-03-01")       // unknown key
+@SuppressWarnings("gslint:until=2027-03-01;reason=old API")     // no rule name
+@SuppressWarnings("gslint:empty-catch;until=${Suppressions.DATE}") // a template cannot be evaluated
+
+// Compliant
+@SuppressWarnings("gslint:empty-catch")
+@SuppressWarnings("gslint:empty-catch;until=2027-03-01;ticket=PET-123")
+@SuppressWarnings({"gslint:empty-catch;reason=retried by the caller", "gslint:null-return"})
+```
+
+### Metadata
+
+  - `reason`: free text. Put it in double quotes when it contains a semicolon.
+  - `until`: the last day the suppression is valid, as `yyyy-MM-dd`. From the next day on
+      the finding is reported again, marked "(suppression expired yyyy-MM-dd)". So one commit can lint
+      differently on different days. `--suppression-config expired=report` or
+      `expired=ignore` changes that, and `asOf=yyyy-MM-dd` sets the date used as today
+      (default: the machine's local date).
+  - `kind`: `false-positive`, `accepted-risk` or `tech-debt`.
+  - `ticket`: an issue key or URL.
+
+### What a mistake does
+
+  - Wrong metadata does not switch the suppression off. In particular, a suppression with an invalid
+      `until` date never expires.
+  - Without a rule name nothing is suppressed. There is no form that suppresses every rule.
+  - A value that cannot be evaluated suppresses nothing. gslint cannot tell whether it was meant for
+      gslint, so it is reported either way. The exception is a constant of the same class, written by
+      its name and set to a plain string: gslint reads that text itself and stays quiet when it is for
+      another tool.
+  - An annotation that does not compile, for example because the class of its constant is missing from
+      the class path, suppresses nothing either. It is reported only when the values are in braces;
+      otherwise gslint cannot see it.
+  - `gslint:sanitizes` marks a sanitizer and takes no metadata; adding some stops it working.
+  - With `--suppression-config maxDate=yyyy-MM-dd`, a later `until` date is reported.
+
+### Sharing metadata
+Keep it in a constant and join it with `+`. One date then ends all those suppressions together:
+```gosu
+class Suppressions {
+  public static final var PHASE1 : String = ";until=2027-03-01;ticket=PET-123;kind=tech-debt"
+}
+
+@SuppressWarnings("gslint:empty-catch" + Suppressions.PHASE1 + ";reason=retried by the caller")
+function closeQuietly(file : Closeable) { ... }
+```
+The constant must be `public static final var`. Keep it in a class of its own: a constant in the
+annotated class can no longer be read when that class refers to a missing type.
+
+The findings do not change the exit code by themselves. A run limited with `--rules` reports
+mistakes only when this rule is listed. To postpone a finding without touching the source, put it in a
+baseline (`--write-baseline`). Metadata cannot be written in a baseline file, and gslint reads no
+annotation other than `@SuppressWarnings`.
+
+</details>
+<details>
 <summary>manual-stream-copy examples</summary>
 
 Flags loops that manually copy a stream by calling `read()` and `write()`
@@ -4223,6 +4195,16 @@ var pb = new ProcessBuilder({"cmd", "/c", "dir"})  // VIOLATION
 ```gosu
 myService.exec(query)   // unrelated exec() call on a non-Runtime type
 ```
+
+Config, for code where these calls are intended, such as a wrapper around an external tool (both empty by default):
+
+  - `allowedPackages` - comma-separated glob patterns matched against the package name
+  - `allowedClasses` - comma-separated glob patterns matched against the class name,
+      fully-qualified or simple. Classes nested in an allowed class, named or anonymous, are
+      allowed too. A program is allowed by its file name.
+
+A `*` matches any text, but the dot before it is literal: `petstore.cli.*` covers
+subpackages only, and `petstore.cli*` covers `petstore.cli` as well.
 
 </details>
 <details>
@@ -4537,6 +4519,16 @@ function shutdown() {
 }
 ```
 
+Config, for code where these calls are intended, such as a command line entry point (both empty by default):
+
+  - `allowedPackages` - comma-separated glob patterns matched against the package name
+  - `allowedClasses` - comma-separated glob patterns matched against the class name,
+      fully-qualified or simple. Classes nested in an allowed class, named or anonymous, are
+      allowed too. A program is allowed by its file name.
+
+A `*` matches any text, but the dot before it is literal: `petstore.cli.*` covers
+subpackages only, and `petstore.cli*` covers `petstore.cli` as well.
+
 </details>
 <details>
 <summary>system-property-env-scope examples</summary>
@@ -4555,12 +4547,13 @@ below it skips every file and logs one warning. Configure it with one or more of
 
   - `allowedPackages` - comma-separated glob patterns matched against the package name
   - `allowedClasses` - comma-separated glob patterns matched against the enclosing class
-      name (fully-qualified and simple name are both checked)
+      name (fully-qualified and simple name are both checked). Classes nested in an allowed
+      class, named or anonymous, are allowed too.
   - `denyAll=true` - flag every monitored call in every file, for code that must read
       no property or environment variable at all; any allowlist that is also set is ignored
 
 A `*` matches any text, but the dot before it is literal: `com.example.config.*`
-covers subpackages only, not `com.example.config` itself.
+covers subpackages only, not `com.example.config` itself. `com.example.config*` covers both.
 
 ```gosu
 // Noncompliant with allowedPackages=com.example.config*
@@ -4579,7 +4572,8 @@ function loadFlag() : String {
 The `methods` key lists which methods are restricted, as bare names without a class:
 `getProperty`, `getenv`, `getBoolean`, `getInteger` and `getLong`
 by default, and `System`'s `getProperties`, `setProperty` and
-`clearProperty` on request. `methods=getProperty,getenv` leaves the
+`clearProperty` on request. Monitoring `getProperties` also flags a read of
+`System.Properties`. `methods=getProperty,getenv` leaves the
 `Boolean`/`Integer`/`Long` reads out. A name that is not recognized is skipped
 with one warning. Each name is matched only on its own class, so a domain
 `Setting.getBoolean("x")` is not flagged.
@@ -4650,6 +4644,16 @@ function waitForReady() {
   service.awaitReady(5, TimeUnit.SECONDS)
 }
 ```
+
+Config, for code where these calls are intended, such as a polling helper (both empty by default):
+
+  - `allowedPackages` - comma-separated glob patterns matched against the package name
+  - `allowedClasses` - comma-separated glob patterns matched against the class name,
+      fully-qualified or simple. Classes nested in an allowed class, named or anonymous, are
+      allowed too. A program is allowed by its file name.
+
+A `*` matches any text, but the dot before it is literal: `petstore.cli.*` covers
+subpackages only, and `petstore.cli*` covers `petstore.cli` as well.
 
 </details>
 <details>
@@ -4848,6 +4852,594 @@ static var _fmt : DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
 ```
 
 </details>
+
+### security
+
+| Token | Detects |
+|-------|---------|
+| `command-injection` | Detects function parameters that flow to Runtime.exec() or new ProcessBuilder() without sanitization. Best-effort heuristic, not a sound/complete taint-tracking engine. |
+| `eval-usage` | Flags eval(...) expressions, which compile and run text at run time. |
+| `gosu-restrictions` | Flags types, packages, members and language features that Gosu's restrictions do not allow, on any supported Gosu version. *(disabled by default - activate with `--enable-rules gosu-restrictions`)* |
+| `gson-unsafe-type-dispatch` | Flags custom Gson deserializers that read a JSON type label and resolve classes dynamically from it. |
+| `hardcoded-crypto-key` | Flags a hardcoded string, also through getBytes() or toCharArray(), passed as the first argument of a SecretKeySpec, PBEKeySpec, DESKeySpec, DESedeKeySpec or IvParameterSpec constructor. |
+| `hardcoded-hex-token` | Flags string literals containing long, high-entropy runs that may be hardcoded secrets or tokens. |
+| `hidden-unicode` | Flags bidirectional control and invisible Unicode characters that make source display differently from how it compiles. |
+| `insecure-random` | Flags 'new java.util.Random()' - use SecureRandom for security-sensitive randomness. |
+| `insecure-tls` | Flags SSLContext.getInstance() requests for deprecated protocol versions (SSL, SSLv2, SSLv3, TLSv1, TLSv1.0, TLSv1.1). |
+| `insecure-tls-trust` | Flags named and anonymous classes implementing HostnameVerifier or X509TrustManager, and blocks used as a HostnameVerifier, which are commonly used to disable TLS validation. |
+| `jackson-default-typing` | Flags enableDefaultTyping(), activateDefaultTyping() and setDefaultTyping() calls on a Jackson ObjectMapper or mapper builder, which allow gadget-chain deserialization attacks. |
+| `log-injection` | Detects unsanitized HTTP request values flowing to log calls - enables log injection attacks via newline characters. Best-effort heuristic, not a sound/complete taint-tracking engine. |
+| `null-cipher` | Flags new NullCipher() instantiation - a no-op debugging stub that silently disables all encryption. |
+| `path-traversal` | Detects function parameters and model-declared sources flowing to file-system operations without proper validation. Best-effort heuristic, not a sound/complete taint-tracking engine. |
+| `sql-injection` | Detects function parameters flowing to SQL execution without proper parameterization. Best-effort heuristic, not a sound/complete taint-tracking engine. |
+| `xxe-unsafe-factory` | Flags DocumentBuilderFactory, SAXParserFactory, XMLInputFactory, TransformerFactory and SchemaFactory instances that are not hardened against XXE - they resolve external entities by default. |
+| `zip-slip` | Flags ZipEntry.getName() used as a file path without canonicalization, enabling directory traversal via crafted ZIP archives. |
+
+<details>
+<summary>command-injection examples</summary>
+
+Detects function parameters that flow to `Runtime.exec()` or
+`new ProcessBuilder()` without sanitization.
+
+Parameters are treated as untrusted. Their values are followed within one function
+through local variables, assignments, string concatenation, and mutable object mutation
+(e.g. StringBuilder.append) to the dangerous sink call.
+
+This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
+or complete taint-tracking engine, and a clean result here is not a security guarantee.
+
+```gosu
+// Noncompliant - parameter flows directly to exec
+function run(cmd : String) {
+  Runtime.getRuntime().exec(cmd)
+}
+
+// Noncompliant - parameter flows through a local variable
+function run(name : String) {
+  var cmd = "rm -rf " + name
+  Runtime.getRuntime().exec(cmd)
+}
+
+// Compliant - no parameter, hardcoded command
+function safeRun() {
+  Runtime.getRuntime().exec("ls -la")
+}
+```
+
+</details>
+<details>
+<summary>eval-usage examples</summary>
+
+Flags `eval(...)`, which compiles and runs a string as Gosu code at run time.
+
+Code built from a string escapes compile-time checking, and if any part of the string comes
+from a user, a request or a file, it lets that input run arbitrary code with the application's
+permissions. Call the code directly, or look up a fixed set of operations by name.
+
+Every `eval(...)` is flagged, whatever its argument: in functions, constructors,
+property accessors, blocks, field initializers, annotation arguments and `.gsp` top-level code. An unqualified
+call to a method of your own named `eval` is flagged too, because Gosu parses it as the
+keyword; `this.eval(...)` calls the method and is not flagged.
+
+Suppress a deliberate use with `@SuppressWarnings("gslint:eval-usage")`.
+
+```gosu
+// Noncompliant
+function addPrices(first : String, second : String) : Object {
+  return eval(first + " + " + second)
+}
+
+// Compliant
+function addPrices(first : int, second : int) : int {
+  return first + second
+}
+```
+
+</details>
+<details>
+<summary>gosu-restrictions examples</summary>
+
+Flags code that Gosu's restrictions would not let run: types, packages, members and language
+features that are not on an allow list. Use it to check scripts and rules written by people who
+should not reach the file system, the network, threads or reflection.
+
+Gosu 1.18.18 added `gw.lang.parser.restrictions.Restrictions`, which rejects such code when
+it is compiled. This rule reports the same things from a lint run, with the same messages. On older
+Gosu versions it uses a built-in copy of the 1.18.18 rules; from 1.18.18 on it asks Gosu itself.
+This is a check of source code, not a sandbox: it does not stop anything at run time.
+
+The `baseline` profile allows `java.lang`, `java.util`, `java.math`,
+`java.text`, `java.time` and a few more, minus dangerous types such as
+`System`, `Thread` and `Class`, and denies all five language features below. A type
+that is on neither list is flagged too, **including your own classes**, so allow your packages:
+`--rules gosu-restrictions --rule-config gosu-restrictions:allow=com.example.petstore.**`.
+Types declared in the file being checked are always allowed.
+
+Checked: imports, every written or inferred type, class headers and signatures, method calls,
+property reads and writes, constructors, and language features. Each problem is reported once per line.
+Only the member named at the call is checked: denying `Pet#setAge` does not stop an allowed
+method that sets the age itself.
+
+A static property or field used by
+its bare name counts like the qualified form: `Default = zone` in a subclass of
+`java.util.SimpleTimeZone` is a write of `java.util.TimeZone.Default`, and `PI` after
+`uses java.lang.Math#PI` is a read of `java.lang.Math.PI`. In an expansion such as
+`pets*.feed()`, a rule may name the element type, as for `pet.feed()`.
+
+Configuration (lists are comma-separated):
+
+  - `profile`: `baseline` (default), or `empty` to allow only what you list
+  - `allow`: `pkg.Type`, `pkg.*` (one package) or `pkg.**` (with
+      subpackages)
+  - `deny`: the same forms, plus `pkg.Type#member` and `pkg.Type#<init>` for
+      constructors. A deny rule wins over an allow rule. A member rule also covers subtypes, and
+      `#getName` covers reading the property `Name`.
+  - `withoutBaselineDeny`: baseline deny rules to drop, written exactly as in the finding,
+      such as `java.io.**`. The types in it still need an `allow` rule.
+  - `allowFeatures`: `TYPEOF`, `FEATURE_LITERAL`, `EVAL`, `DYNAMIC`,
+      `STRUCTURAL`
+  - `configFile`: a `.properties` file with the keys above, relative to the working
+      directory. Lists given directly are added to the file's; a `profile` given directly
+      replaces the file's.
+
+A setting that makes no sense, such as an `allow` rule that a deny rule cancels completely, is
+reported as an error.
+
+In a string or a `.gst` file, some expressions, usually ones right after a `<` or
+`$`, cannot be checked. This rule reports each of them, even a harmless one. Split the text to fix it:
+`"<" + "${name}>"`, or `<%= "<" %>${name}>` in a `.gst` file.
+
+A type that does not resolve is not reported, because nothing is known about it; an import of one
+is, if a deny rule names it. Run with the full classpath for a complete check.
+
+As in Gosu, calling `toString()`, `hashCode()` or `equals()` on an object of a Gosu
+class that does not override it is a finding about `gw.lang.reflect.gs.IGosuObject`. To allow
+that, set `withoutBaselineDeny=gw.lang.reflect.**` and add `gw.lang.reflect.gs.IGosuObject`
+to `allow`.
+
+`eval` is also reported by `eval-usage`. Suppress with
+`@SuppressWarnings("gslint:gosu-restrictions")`; if the authors of the code are not trusted,
+search for that annotation.
+
+```gosu
+// Noncompliant
+function readName(path : String) : String {
+  return new java.io.File(path).read()
+}
+
+// Compliant
+function shortName(name : String) : String {
+  return name.substring(0, 3)
+}
+```
+
+</details>
+<details>
+<summary>gson-unsafe-type-dispatch examples</summary>
+
+Flags custom Gson deserializers that read a type label from JSON and resolve classes dynamically.
+A `get("type")` on a receiver known to be something other than Gson, such as a `Map`, is
+not counted.
+
+Gson is safe by default - it does not provide a built-in feature equivalent to Jackson
+default typing. The risk appears only when application code recreates polymorphic type
+dispatch manually, typically by reading a JSON field such as `"type"` and feeding it
+into `Class.forName(...)` or another dynamic type lookup API before delegating back to
+Gson for object construction.
+
+```gosu
+// Noncompliant - untrusted JSON controls which class is instantiated
+class UnsafeDeserializer implements JsonDeserializer {
+  function deserialize(json : JsonElement, typeOfT : Object, context : JsonDeserializationContext) : Object {
+    var obj = json.getAsJsonObject()
+    var className = obj.get("type").getAsString()
+    var clazz = Class.forName(className)
+    return context.deserialize(obj.get("data"), clazz)
+  }
+}
+
+// Compliant - external labels map to an explicit allowlist
+class SafeDeserializer implements JsonDeserializer {
+  function deserialize(json : JsonElement, typeOfT : Object, context : JsonDeserializationContext) : Object {
+    var obj = json.getAsJsonObject()
+    var kind = obj.get("type").getAsString()
+    var allowed = {"user" -> String, "order" -> Integer}
+    var clazz = allowed.get(kind)
+    return context.deserialize(obj.get("data"), clazz)
+  }
+}
+```
+
+</details>
+<details>
+<summary>hardcoded-crypto-key examples</summary>
+
+Flags hardcoded string literals passed directly to cryptographic key construction APIs.
+
+A hardcoded cryptographic key or IV embedded in source code is exposed to anyone
+with access to the compiled JAR or repository history. There is no legitimate production
+use of a string literal as a key - keys must be loaded from a secrets manager, key store,
+or environment configuration at runtime.
+
+Targeted key-spec constructors: `SecretKeySpec`, `DESKeySpec`,
+`DESedeKeySpec`, `IvParameterSpec`, `PBEKeySpec`. A key held in a variable
+or constant (`KEY.getBytes()`) is not followed.
+
+```gosu
+// Noncompliant - key embedded as a string literal
+function aesKeyFail() : SecretKeySpec {
+  return new SecretKeySpec("mysupersecretkey16".getBytes(), "AES")
+}
+
+// Compliant - key loaded from external source
+function aesKeyPass(keyBytes : byte[]) : SecretKeySpec {
+  return new SecretKeySpec(keyBytes, "AES")
+}
+```
+
+</details>
+<details>
+<summary>hardcoded-hex-token examples</summary>
+
+Flags string literals containing a long, high-entropy alphanumeric run that looks like a hardcoded
+API token, key or secret, including one after a provider prefix such as `sk_live_` or
+`ghp_`. A run needs at least one letter and enough digits. Literals containing `"://"`
+are skipped as URLs. The message shows only a short prefix, so it does not leak the secret.
+
+Configurable via `--rule-config`:
+
+  - `minLength` - minimum run length (default `20`)
+  - `entropyThreshold` - minimum Shannon entropy in bits/char (default `4.0`;
+      about 3.5 also catches hex tokens, MD5s and UUIDs)
+  - `minDigitRatio` - minimum share of digits in a run (default `0.10`)
+  - `ignorePureHex` - skip runs made only of hex digits, such as digests and git SHAs
+      (default `false`)
+
+```gosu
+// Noncompliant
+var stripe = "fake_key_4eC39HqLyjWDarjtT1zdp7dc"
+var bare   = "AbCdEf1234GhIjKl5678MnOpQrSt"
+
+// Compliant
+var magic    = "DEADBEEFCAFEBABEDEADBEEF"     // low entropy
+var name     = "getUserAccountByEmailAddress" // no digits
+var shortVal = "a3f9b2c1"                     // too short
+```
+
+</details>
+<details>
+<summary>hidden-unicode examples</summary>
+
+Flags bidirectional control characters, invisible characters, odd line breaks and raw control
+characters in Gosu source - the characters that make code display differently from how
+it compiles ("Trojan Source").
+
+**Why it matters.** Bidirectional (bidi) controls change the order in which an editor or
+review page shows text without changing what the compiler reads. Zero-width characters make two
+names that look identical different. Some line-break and control characters act on a viewer or
+terminal but not on the compiler. Gosu is looser than Java here: an invisible character in code
+silently becomes part of an identifier.
+
+**Character sets.** Each character belongs to one tier; the first matching tier wins.
+
+  - **Bidi** - U+202A-U+202E and U+2066-U+2069. Flagged everywhere.
+  - **Line breaks** - U+2028, U+2029, U+0085. Flagged everywhere.
+  - **Control** - C0 and C1 controls except tab and newline, plus DEL (form feed included).
+      Flagged everywhere.
+  - **Joiners and marks** - ZWNJ, ZWJ, LRM, RLM and the Arabic letter mark. Flagged in code
+      and comments; allowed in strings by default because Persian, Indic and emoji text need them.
+  - **Invisible** - every other default-ignorable character (zero-width space, BOM, soft
+      hyphen, variation selectors, tag characters, ...). Flagged in code and comments, and in
+      strings unless listed in `allowInStrings`.
+  - **Odd spaces** - no-break space and other look-alike spaces. Flagged in code only.
+
+An embedded `${ }` expression counts as code. In strings, the England, Scotland and Wales
+flag emoji are allowed; any other tag characters are flagged.
+
+```gosu
+// Noncompliant - a zero-width space (U+200B) sits between "Ad" and "min", so this is a
+// different variable from isAdmin. The raw character would appear inside the name.
+var isAd<U+200B>min = false
+
+// Compliant - visible text, or an explicit escape inside a string
+var isAdmin = false
+var label = "a\u200Bb"
+```
+
+Write a hidden character inside a string as an escape such as `\u200B`; a code point of
+U+10000 or above needs two (a surrogate pair, `\uDB40\uDC67`). Each offending line gets one
+finding, and messages show characters as `U+XXXX` with their Unicode name, never raw.
+
+Configuration: `--rule-config hidden-unicode:allowInStrings=default,00AD,E0100-E01EF` -
+hex code points or ranges allowed inside strings. `default` stands for the built-in list
+`200C,200D,200E,200F,061C,FE0E,FE0F`; without it the value replaces that list, and an empty
+value allows nothing. It applies only to the joiner and invisible tiers; bidi, line-break and
+control characters cannot be allowed.
+
+Suppression: `@SuppressWarnings("gslint:hidden-unicode")` on the class silences the
+file, and on a function, constructor, field or nested class the lines of that declaration.
+
+**Not flagged:** emoji and other visible non-ASCII text (including non-Latin identifiers),
+and escape sequences written as plain text.
+
+**Limits.** The rule does not detect look-alike letters from other scripts (Cyrillic U+0430
+vs Latin a), and does not see files gslint does not lint (properties, XML, build scripts, Java).
+Which characters are flagged where is gslint's own choice. A clean result does not guarantee that
+the code displays the way it compiles.
+
+References:
+
+  - Unicode Bidirectional Algorithm: https://www.unicode.org/reports/tr9/
+  - Unicode Security Mechanisms: https://www.unicode.org/reports/tr39/
+
+</details>
+<details>
+<summary>insecure-random examples</summary>
+
+Flags instantiation of `java.util.Random`.
+
+`java.util.Random` uses a linear congruential generator whose output is
+predictable given a few observed values. It must not be used for:
+
+  - Security tokens, session IDs, CSRF tokens, or any secret material
+  - Password generation or cryptographic key derivation
+  - Lottery / gambling / fair-draw scenarios
+
+Use `java.security.SecureRandom` instead. For high-throughput non-security
+randomness (e.g. load-balancing jitter), `java.util.concurrent.ThreadLocalRandom`
+is a faster alternative that at least avoids the shared-state contention of
+`java.util.Random`.
+
+```gosu
+// Noncompliant
+var rng = new Random()
+var token = Long.toHexString(rng.nextLong())
+
+// Compliant
+var rng = new SecureRandom()
+var token = Long.toHexString(rng.nextLong())
+```
+
+</details>
+<details>
+<summary>insecure-tls examples</summary>
+
+Flags `SSLContext.getInstance()` called with a deprecated protocol version.
+
+The argument may be a literal or a constant. `"SSL"` is flagged too.
+Protocol versions SSLv2, SSLv3, TLSv1, and TLSv1.1 have known cryptographic
+vulnerabilities (POODLE, BEAST, CRIME) and are deprecated by RFC 8996. Code that
+explicitly requests one of these protocols downgrades security regardless of the
+JVM's platform defaults. Use `TLSv1.2` or `TLSv1.3`.
+
+```gosu
+// Noncompliant - deprecated protocol versions
+SSLContext.getInstance("SSLv3")   // POODLE
+SSLContext.getInstance("TLSv1")   // BEAST / deprecated RFC 8996
+SSLContext.getInstance("TLSv1.1") // deprecated RFC 8996
+
+// Compliant
+SSLContext.getInstance("TLSv1.2")
+SSLContext.getInstance("TLSv1.3")
+```
+
+</details>
+<details>
+<summary>insecure-tls-trust examples</summary>
+
+Flags classes that implement `HostnameVerifier` or `X509TrustManager`, and blocks
+used as a `HostnameVerifier`,
+both of which are commonly overridden to disable TLS certificate and hostname
+validation - a critical security vulnerability.
+
+A custom `HostnameVerifier` that returns `true` unconditionally or
+a `X509TrustManager` with empty `checkServerTrusted` / `checkClientTrusted`
+methods will silently accept any certificate or hostname, making the TLS connection
+trivially vulnerable to man-in-the-middle attacks.
+
+### Transitive interface detection (opt-in)
+
+By default, only a class's own direct interfaces are checked - a class that inherits
+`HostnameVerifier`/`X509TrustManager` through a superclass rather than
+implementing it directly is not flagged. Set `checkTransitiveInterfaces=true` to also
+check the class's supertype:
+`--rule-config insecure-tls-trust:checkTransitiveInterfaces=true`
+
+```gosu
+// Noncompliant - accepts any hostname
+class TrustAllVerifier implements HostnameVerifier {
+  function verify(host : String, session : SSLSession) : boolean { return true }
+}
+
+// Noncompliant - accepts any certificate
+class TrustAllManager implements X509TrustManager {
+  function checkClientTrusted(chain : X509Certificate[], authType : String) {}
+  function checkServerTrusted(chain : X509Certificate[], authType : String) {}
+  function getAcceptedIssuers() : X509Certificate[] { return null }
+}
+
+// Compliant - use the system default trust manager
+var tmf = TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm())
+tmf.init(null)
+```
+
+</details>
+<details>
+<summary>jackson-default-typing examples</summary>
+
+Flags `ObjectMapper.enableDefaultTyping()`, `activateDefaultTyping()` and
+`setDefaultTyping()` calls, on a mapper or a mapper builder,
+that enable polymorphic deserialization and open gadget-chain attack vectors.
+
+Default typing instructs Jackson to embed Java class names in serialized JSON and
+reconstruct arbitrary class instances during deserialization. An attacker who controls
+the input JSON can trigger instantiation of any class on the classpath, enabling
+remote code execution via gadget chains (CVE-2017-7525 and related CVEs).
+
+```gosu
+// Noncompliant - any class on the classpath can be instantiated
+var mapper = new ObjectMapper()
+mapper.enableDefaultTyping()
+mapper.activateDefaultTyping(validator)
+
+// Compliant - no default typing; use explicit @JsonTypeInfo annotations instead
+var mapper = new ObjectMapper()
+var result = mapper.writeValueAsString(obj)
+```
+
+</details>
+<details>
+<summary>log-injection examples</summary>
+
+Detects unsanitized HTTP request values that flow to log calls, enabling log injection attacks.
+
+The untrusted sources are the `HttpServletRequest`
+(javax or jakarta) `getHeader`, `getParameter`, `getParameterValues`,
+`getQueryString`, `getRequestURI` and `getPathInfo`, in method or property
+form; when the request type does not resolve, a receiver whose name contains "request" counts.
+Their values are followed within one function through
+local variables, assignments, string builders, and format operations to logger calls.
+
+Attackers can inject fake log entries or disrupt log parsing by supplying newline
+characters (e.g. `\r\n`) in request parameters that flow directly or indirectly
+to log output.
+
+This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
+or complete taint-tracking engine, and a clean result here is not a security guarantee.
+
+```gosu
+// Noncompliant - request parameter flows directly to log
+function handleRequest(request : HttpServletRequest) {
+  var user = request.getParameter("user")
+  LOG.info(user)
+}
+
+// Noncompliant - request value flows through a string builder
+function handleRequest(request : HttpServletRequest) {
+  var msg = new StringBuilder("User: ")
+  msg.append(request.getParameter("name"))
+  LOG.info(msg.toString())
+}
+
+// Noncompliant - request value flows through String.format
+function handleRequest(request : HttpServletRequest) {
+  var msg = String.format("IP=%s", {request.getHeader("X-Forwarded-For")})
+  LOG.warn(msg)
+}
+
+// Compliant - no request value, hardcoded message
+function handleRequest(request : HttpServletRequest) {
+  LOG.info("Request processed")
+}
+```
+
+</details>
+<details>
+<summary>null-cipher examples</summary>
+
+Flags instantiation of `javax.crypto.NullCipher`, a no-op cipher that performs
+no encryption and has no legitimate production use.
+
+`NullCipher` extends `Cipher` and passes data through without modification.
+It is intended only for testing cipher pipeline wiring. Any code that constructs a
+`NullCipher` in non-test code silently disables all encryption on that path.
+
+```gosu
+// Noncompliant - no encryption performed
+var cipher = new NullCipher()
+
+// Compliant - use a real cipher
+var cipher = Cipher.getInstance("AES/GCM/NoPadding")
+```
+
+</details>
+<details>
+<summary>path-traversal examples</summary>
+
+Flags function parameters, and sources declared with `--mad-model`, that reach file-system operations without validation, which can let a
+caller use ".." sequences to reach files outside the intended directory. This is best-effort taint
+analysis within one function: it catches direct flows, and a clean result is not a security
+guarantee.
+
+```gosu
+// Noncompliant - parameter flows directly to File constructor
+function download(filename : String) {
+  var f = new File(filename)
+  Files.readAllBytes(f.toPath())
+}
+
+// Noncompliant - parameter flows through array access to Paths.get
+function openFile(parts : String[]) {
+  Paths.get(parts[0])
+}
+
+// Compliant - the path is validated BEFORE any file object is built from it, and the
+// function is declared as a sanitizer so the tool trusts it instead of guessing from
+// its name (see the paragraph below the example).
+@SuppressWarnings("gslint:sanitizes")
+function validatePath(raw : String) : String {
+  if (raw.contains("..")) { throw new IllegalArgumentException("Invalid path") }
+  return raw
+}
+
+function download(filename : String) {
+  var safe = validatePath(filename)
+  Files.readAllBytes(Paths.get(safe))
+}
+```
+
+The annotation clears taint for every taint-based rule; use
+`"gslint:sanitizes:path-traversal"` to limit it to this rule. Sanitizing the result, as in
+`new File(filename).getCanonicalPath()`, does not help: the raw value already built the
+`File`.
+
+**Known limitation:** on a receiver declared `dynamic.Dynamic`, only the
+`java.nio.file.Files` method names are sinks, so `paths.get(userInput)` is not flagged.
+The `dynamic-receiver` rule finds such declarations.
+
+</details>
+<details>
+<summary>sql-injection examples</summary>
+
+Detects function parameters that flow to JDBC methods without proper parameterization.
+
+Parameters are treated as untrusted. Their values are followed within one function
+through local variables, assignments, string concatenation, and format operations to the
+dangerous sink call.
+
+The sinks are `execute`, `executeQuery`, `executeUpdate`, `executeLargeUpdate`
+and `addBatch` called with a SQL string on a `Statement`, and `prepareStatement` and
+`prepareCall` on a `Connection`. A call with no SQL argument, such as
+`PreparedStatement.addBatch()`, is not a sink.
+
+SQL injection occurs when unsanitized data becomes part of a SQL command string,
+allowing attackers to alter the query structure or bypass access controls.
+
+This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
+or complete taint-tracking engine, and a clean result here is not a security guarantee.
+
+```gosu
+// Noncompliant - parameter flows into query string via concatenation
+function getUser(id : int) {
+  var query = "SELECT * FROM users WHERE id=" + id
+  stmt.executeQuery(query)
+}
+
+// Noncompliant - parameter flows to prepareStatement template
+function runProcedure(procName : String) {
+  var call = "{call " + procName + "(?)}"
+  conn.prepareCall(call)
+}
+
+// Compliant - bind parameters separate data from structure
+function getUser(id : int) {
+  var pstmt = conn.prepareStatement("SELECT * FROM users WHERE id=?")
+  pstmt.setInt(1, id)
+  pstmt.executeQuery()
+}
+```
+
+</details>
 <details>
 <summary>xxe-unsafe-factory examples</summary>
 
@@ -4881,9 +5473,13 @@ hardens nothing. Accepted calls:
   - `SchemaFactory`: `setFeature(FEATURE_SECURE_PROCESSING, true)`, or both
       `setProperty(ACCESS_EXTERNAL_DTD, "")` and `setProperty(ACCESS_EXTERNAL_SCHEMA, "")`
 
-A feature name or value that is not a constant gets the benefit of the doubt. A factory in a
+A feature name or value that is not a constant gets the benefit of the doubt. A factory put in a
 field by a function must be hardened in that function. A factory created in a field initializer is
 accepted when any constructor or function of the class hardens that field.
+
+Known limits: a creator called through a member import (`uses ...DocumentBuilderFactory#newInstance`,
+then a bare `newInstance()`) is not seen, and a factory passed straight into a call counts as the value
+that call returns, so hardening the result also silences the factory that was passed in.
 
 </details>
 <details>
@@ -4937,303 +5533,29 @@ function extractPass(outputDir : File, entry : ZipEntry) : File {
 
 </details>
 
-### security
-
-| Token | Detects |
-|-------|---------|
-| `command-injection` | Detects function parameters that flow to Runtime.exec() or new ProcessBuilder() without sanitization. Best-effort heuristic, not a sound/complete taint-tracking engine. |
-| `eval-usage` | Flags eval(...) expressions, which compile and run text at run time. |
-| `hidden-unicode` | Flags bidirectional control and invisible Unicode characters that make source display differently from how it compiles. |
-| `log-injection` | Detects unsanitized HTTP request values flowing to log calls - enables log injection attacks via newline characters. Best-effort heuristic, not a sound/complete taint-tracking engine. |
-| `path-traversal` | Detects function parameters flowing to file-system operations without proper validation. Best-effort heuristic, not a sound/complete taint-tracking engine. |
-| `sql-injection` | Detects function parameters flowing to SQL execution without proper parameterization. Best-effort heuristic, not a sound/complete taint-tracking engine. |
-
-<details>
-<summary>command-injection examples</summary>
-
-Detects function parameters that flow to `Runtime.exec()` or
-`new ProcessBuilder()` without sanitization.
-
-Uses intra-procedural taint analysis: parameters are treated as untrusted
-sources, and the engine tracks taint through local variables, assignments,
-string concatenation, and mutable object mutation (e.g. StringBuilder.append)
-before flagging the dangerous sink call.
-
-This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
-or complete taint-tracking engine, and a clean result here is not a security guarantee.
-
-```gosu
-// Noncompliant - parameter flows directly to exec
-function run(cmd : String) {
-  Runtime.getRuntime().exec(cmd)
-}
-
-// Noncompliant - parameter flows through a local variable
-function run(name : String) {
-  var cmd = "rm -rf " + name
-  Runtime.getRuntime().exec(cmd)
-}
-
-// Compliant - no parameter, hardcoded command
-function safeRun() {
-  Runtime.getRuntime().exec("ls -la")
-}
-```
-
-</details>
-<details>
-<summary>eval-usage examples</summary>
-
-Flags `eval(...)`, which compiles and runs a string as Gosu code at run time.
-
-Code built from a string escapes compile-time checking, and if any part of the string comes
-from a user, a request or a file, it lets that input run arbitrary code with the application's
-permissions. Call the code directly, or look up a fixed set of operations by name.
-
-Every `eval(...)` is flagged, whatever its argument: in functions, constructors,
-property accessors, blocks, field initializers and `.gsp` top-level code. An unqualified
-call to a method of your own named `eval` is flagged too, because Gosu parses it as the
-keyword; `this.eval(...)` calls the method and is not flagged.
-
-Suppress a deliberate use with `@SuppressWarnings("gslint:eval-usage")`.
-
-```gosu
-// Noncompliant
-function addPrices(first : String, second : String) : Object {
-  return eval(first + " + " + second)
-}
-
-// Compliant
-function addPrices(first : int, second : int) : int {
-  return first + second
-}
-```
-
-</details>
-<details>
-<summary>hidden-unicode examples</summary>
-
-Flags bidirectional control characters, invisible characters, odd line breaks and raw control
-characters in Gosu source - the characters that make code display differently from how
-it compiles ("Trojan Source").
-
-**Why it matters.** Bidirectional (bidi) controls change the order in which an editor or
-review page shows text without changing what the compiler reads. Zero-width characters make two
-names that look identical different. Some line-break and control characters act on a viewer or
-terminal but not on the compiler. Gosu is looser than Java here: an invisible character in code
-silently becomes part of an identifier.
-
-**Character sets.** Each character belongs to one tier; the first matching tier wins.
-
-  - **Bidi** - U+202A-U+202E and U+2066-U+2069. Flagged everywhere.
-  - **Line breaks** - U+2028, U+2029, U+0085. Flagged everywhere.
-  - **Control** - C0 and C1 controls except tab and newline, plus DEL (form feed included).
-      Flagged everywhere.
-  - **Joiners and marks** - ZWNJ, ZWJ, LRM, RLM and the Arabic letter mark. Flagged in code
-      and comments; allowed in strings by default because Persian, Indic and emoji text need them.
-  - **Invisible** - every other default-ignorable character (zero-width space, BOM, soft
-      hyphen, variation selectors, tag characters, ...). Flagged in code and comments, and in
-      strings unless listed in `allowInStrings`.
-  - **Odd spaces** - no-break space and other look-alike spaces. Flagged in code only.
-
-An embedded `${ }` expression counts as code. In strings, the England, Scotland and Wales
-flag emoji are allowed; any other tag characters are flagged.
-
-```gosu
-// Noncompliant - a zero-width space (U+200B) sits between "Ad" and "min", so this is a
-// different variable from isAdmin. The raw character would appear inside the name.
-var isAd<U+200B>min = false
-
-// Compliant - visible text, or an explicit escape inside a string
-var isAdmin = false
-var label = "a\u200Bb"
-```
-
-Write a hidden character inside a string as an escape such as `\u200B`; a code point of
-U+10000 or above needs two (a surrogate pair, `\uDB40\uDC67`). Each offending line gets one
-finding, and messages show characters as `U+XXXX` with their Unicode name, never raw.
-
-Configuration: `--rule-config hidden-unicode:allowInStrings=default,00AD,E0100-E01EF` -
-hex code points or ranges allowed inside strings. `default` stands for the built-in list
-`200C,200D,200E,200F,061C,FE0E,FE0F`; without it the value replaces that list, and an empty
-value allows nothing. It applies only to the joiner and invisible tiers; bidi, line-break and
-control characters cannot be allowed.
-
-Suppression: a class-level `@SuppressWarnings("gslint:hidden-unicode")` silences the
-file. A function-level annotation is not honored; use the baseline file instead.
-
-**Not flagged:** emoji and other visible non-ASCII text (including non-Latin identifiers),
-and escape sequences written as plain text.
-
-**Limits.** The rule does not detect look-alike letters from other scripts (Cyrillic U+0430
-vs Latin a), and does not see files gslint does not lint (properties, XML, build scripts, Java).
-Which characters are flagged where is gslint's own choice. A clean result does not guarantee that
-the code displays the way it compiles.
-
-References:
-
-  - Unicode Bidirectional Algorithm: https://www.unicode.org/reports/tr9/
-  - Unicode Security Mechanisms: https://www.unicode.org/reports/tr39/
-
-</details>
-<details>
-<summary>log-injection examples</summary>
-
-Detects unsanitized HTTP request values that flow to log calls, enabling log injection attacks.
-
-Uses intra-procedural taint analysis. The taint sources are the `HttpServletRequest`
-(javax or jakarta) `getHeader`, `getParameter`, `getParameterValues`,
-`getQueryString`, `getRequestURI` and `getPathInfo`, in method or property
-form; when the request type does not resolve, a receiver whose name contains "request" counts.
-The engine tracks taint through
-local variables, assignments, string builders, and format operations before flagging
-dangerous logger calls.
-
-Attackers can inject fake log entries or disrupt log parsing by supplying newline
-characters (e.g. `\r\n`) in request parameters that flow directly or indirectly
-to log output.
-
-This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
-or complete taint-tracking engine, and a clean result here is not a security guarantee.
-
-```gosu
-// Noncompliant - request parameter flows directly to log
-function handleRequest(request : HttpServletRequest) {
-  var user = request.getParameter("user")
-  LOG.info(user)
-}
-
-// Noncompliant - request value flows through a string builder
-function handleRequest(request : HttpServletRequest) {
-  var msg = new StringBuilder("User: ")
-  msg.append(request.getParameter("name"))
-  LOG.info(msg.toString())
-}
-
-// Noncompliant - request value flows through String.format
-function handleRequest(request : HttpServletRequest) {
-  var msg = String.format("IP=%s", {request.getHeader("X-Forwarded-For")})
-  LOG.warn(msg)
-}
-
-// Compliant - no request value, hardcoded message
-function handleRequest(request : HttpServletRequest) {
-  LOG.info("Request processed")
-}
-```
-
-</details>
-<details>
-<summary>path-traversal examples</summary>
-
-Flags function parameters that reach file-system operations without validation, which can let a
-caller use ".." sequences to reach files outside the intended directory. This is best-effort taint
-analysis within one function: it catches direct flows, and a clean result is not a security
-guarantee.
-
-```gosu
-// Noncompliant - parameter flows directly to File constructor
-function download(filename : String) {
-  var f = new File(filename)
-  Files.readAllBytes(f.toPath())
-}
-
-// Noncompliant - parameter flows through array access to Paths.get
-function openFile(parts : String[]) {
-  Paths.get(parts[0])
-}
-
-// Compliant - the path is validated BEFORE any file object is built from it, and the
-// function is declared as a sanitizer so the tool trusts it instead of guessing from
-// its name (see the paragraph below the example).
-@SuppressWarnings("gslint:sanitizes")
-function validatePath(raw : String) : String {
-  if (raw.contains("..")) { throw new IllegalArgumentException("Invalid path") }
-  return raw
-}
-
-function download(filename : String) {
-  var safe = validatePath(filename)
-  Files.readAllBytes(Paths.get(safe))
-}
-```
-
-The annotation clears taint for every taint-based rule; use
-`"gslint:sanitizes:path-traversal"` to limit it to this rule. Sanitizing the result, as in
-`new File(filename).getCanonicalPath()`, does not help: the raw value already built the
-`File`.
-
-**Known limitation:** on a receiver declared `dynamic.Dynamic`, only the
-`java.nio.file.Files` method names are sinks, so `paths.get(userInput)` is not flagged.
-The `dynamic-receiver` rule finds such declarations.
-
-</details>
-<details>
-<summary>sql-injection examples</summary>
-
-Detects function parameters that flow to JDBC methods without proper parameterization.
-
-Uses intra-procedural taint analysis: parameters are treated as untrusted sources,
-and the engine tracks taint through local variables, assignments, string concatenation,
-and format operations before flagging the dangerous sink call.
-
-The sinks are `execute`, `executeQuery`, `executeUpdate`, `executeLargeUpdate`
-and `addBatch` called with a SQL string on a `Statement`, and `prepareStatement` and
-`prepareCall` on a `Connection`. A call with no SQL argument, such as
-`PreparedStatement.addBatch()`, is not a sink.
-
-SQL injection occurs when unsanitized data becomes part of a SQL command string,
-allowing attackers to alter the query structure or bypass access controls.
-
-This is a best-effort heuristic that catches direct, obvious flows - it is not a sound
-or complete taint-tracking engine, and a clean result here is not a security guarantee.
-
-```gosu
-// Noncompliant - parameter flows into query string via concatenation
-function getUser(id : int) {
-  var query = "SELECT * FROM users WHERE id=" + id
-  stmt.executeQuery(query)
-}
-
-// Noncompliant - parameter flows to prepareStatement template
-function runProcedure(procName : String) {
-  var call = "{call " + procName + "(?)}"
-  conn.prepareCall(call)
-}
-
-// Compliant - bind parameters separate data from structure
-function getUser(id : int) {
-  var pstmt = conn.prepareStatement("SELECT * FROM users WHERE id=?")
-  pstmt.setInt(1, id)
-  pstmt.executeQuery()
-}
-```
-
-</details>
-
 ### style
 
 | Token | Detects |
 |-------|---------|
 | `ambiguous-call-args` | Flags call sites with 3+ boolean or null literal arguments; suggests named parameters. |
-| `anonymous-class` | Flags 'new IFoo() { ... }' anonymous class instantiations of single-abstract-method (SAM) interfaces.  |
+| `anonymous-class` | Flags 'new IFoo() { ... }' anonymous class instantiations of single-abstract-method (SAM) interfaces. Prefer a Gosu block expression (`\ args -> { body }`) instead. |
 | `block-parameter-ignored` | Flags lambda/block parameters that are declared but never referenced in the body. |
 | `call-in-expansion` | Flags direct function calls inside ${} template expressions. |
-| `comment-density` | Flags source files whose comment-to-code ratio falls below the configured  *(disabled by default - activate with `--enable-rules comment-density`)* |
+| `comment-density` | Flags source files whose comment-to-code ratio falls below the configured minimum (default: 10%) when the file has at least minNcss code lines (default: 20). *(disabled by default - activate with `--enable-rules comment-density`)* |
 | `constant-naming` | Flags constants not using UPPER_CASE naming convention. |
 | `constructor-order` | Flags constructors that come after a method, or are split up by methods. |
 | `embedded-tab` | Flags string literals containing a literal tab character (use \t instead). |
 | `enhancement-modifies-state` | Flags enhancement methods that mutate the enhanced type's fields via this.field = ... *(disabled by default - activate with `--enable-rules enhancement-modifies-state`)* |
 | `excessive-newlines` | Flags excessive consecutive blank lines in code (default threshold: 3). |
 | `field-order` | Flags field declarations that appear after constructors or methods. |
-| `file-header` | Checks that every source file has a comment header (// or /* */)  *(disabled by default - activate with `--enable-rules file-header`)* |
+| `file-header` | Checks that every source file has a comment header (// or /* */) before the first declaration containing a required substring. Requires 'contains' and 'commentStyle' config keys. *(disabled by default - activate with `--enable-rules file-header`)* |
 | `foreach-index-math` | Flags manual counter variables incremented inside for-each loops - use the built-in 'index' clause instead. |
 | `indent-alignment` | Flags statements whose indentation is inconsistent with the majority of their siblings in the same block. |
 | `long-line` | Flags source lines exceeding the configured maximum length (default: 150 characters). |
 | `max-file-size` | Flags source files exceeding the configured maximum size (default: 200 KB). *(disabled by default - activate with `--enable-rules max-file-size`)* |
 | `max-function-lines` | Flags functions or constructors whose source span exceeds the configured maximum (default: 120 lines). |
 | `max-lines` | Flags source files exceeding the configured maximum number of lines (default: 25,000). *(disabled by default - activate with `--enable-rules max-lines`)* |
-| `max-ncss` | Flags source files whose non-commenting source statement count  *(disabled by default - activate with `--enable-rules max-ncss`)* |
+| `max-ncss` | Flags source files whose non-commenting source statement count exceeds the configured maximum (default: 500). Blank lines and comment-only lines are excluded from the count. *(disabled by default - activate with `--enable-rules max-ncss`)* |
 | `missing-newline-at-eof` | Flags source files that do not end with a newline character. *(disabled by default - activate with `--enable-rules missing-newline-at-eof`)* |
 | `mutable-constant` | Flags static var fields with UPPER_SNAKE_CASE names that are not declared final. |
 | `nested-ternary` | Flags ternary expressions whose then/else branch is itself a ternary; use if/else blocks instead. |
@@ -5248,7 +5570,7 @@ function getUser(id : int) {
 | `stack-trace-in-template` | Flags Throwable.getStackTrace() / .StackTrace reads inside ${} - the array stringifies to garbage; pass the throwable to the logger instead. |
 | `string-plus-in-expansion` | Flags string concatenation (+) with a string literal inside ${} template expressions. |
 | `this-consistency` | Flags inconsistent use of 'this' qualifier on member access within a class. |
-| `undocumented-complex-function` | Flags functions whose cyclomatic complexity meets or exceeds minScore (default: 10)  *(disabled by default - activate with `--enable-rules undocumented-complex-function`)* |
+| `undocumented-complex-function` | Flags functions whose cyclomatic complexity meets or exceeds minScore (default: 10) but whose documentation level is below minDocLevel (default: block). A well-documented complex function is a lower maintenance risk than an undocumented one. *(disabled by default - activate with `--enable-rules undocumented-complex-function`)* |
 | `void-in-string-template` | Flags void-returning calls inside ${} template interpolations - the interpolation will be empty. |
 
 <details>
@@ -5340,9 +5662,7 @@ Configurable via `--rule-config block-parameter-ignored:allowTypes=Type1,Type2.m
       name (an entry containing a dot is read as `Type.method`)
   - `Type.method` - suppress only for that specific method
 
-Unresolved receivers never match an `allowTypes` entry - the suppression is
-type-identity based, not a rendered-name substring match, so it can't misfire on a
-domain type that merely contains the configured name as a fragment.
+Unresolved receivers never match an `allowTypes` entry.
 
 </details>
 <details>
@@ -5353,7 +5673,8 @@ Flags direct function calls inside a template interpolation expression (`${}`).
 Self-calls inside string templates indicate processing logic buried in the template.
 Extract the call to a local variable before the template for clarity and easier debugging.
 Both the bare form `processName(value)` and the explicitly qualified form
-`this.processName(value)` are flagged - they are the same call.
+`this.processName(value)` are flagged - they are the same call. Calling a block held in a
+parameter, local or own field is flagged too.
 
 Calls on some other receiver, like `name.trim()` or `list.size()`, are
 allowed: simple accessor and utility calls on objects are idiomatic inside templates.
@@ -5372,6 +5693,30 @@ var msg = "Result: ${formatted}"
 // Compliant - calls on another receiver are fine
 var msg = "Name: ${name.trim()}"
 ```
+
+</details>
+<details>
+<summary>comment-density details</summary>
+
+Detects source files whose comment-to-code ratio falls below a configurable minimum.
+
+A small file without comments is a stronger signal than a large file with comments.
+This rule accounts for that by using a ratio (comment lines ÷ total non-blank lines)
+rather than an absolute count, and only activates on files that exceed a minimum NCSS
+threshold - so tiny files (e.g. simple enums or one-method interfaces) are never flagged.
+
+Example: a file with 160 code lines and 5 comment lines has a 3% ratio, well below the
+default 10% minimum.  A similar file with 25 comment lines would pass at 13%.
+
+A nested block comment is one comment, and a
+block-comment opener inside a string literal (for example `"/*"`) does not start one. A line
+that holds code counts as code even when a comment sits beside it, such as a trailing `//`
+comment. The one exception: the last line of a multi-line block comment counts as a comment even
+when code follows the closing delimiter.
+
+Configuration: `--rule-config comment-density:minNcss=20,minRatio=10`
+
+Defaults: `minNcss=20` (gate), `minRatio=10` (percent)
 
 </details>
 <details>
@@ -5448,7 +5793,7 @@ Three locations are checked:
   - **End of file:** trailing blank lines after the last non-empty line.
 
 The default limit is 3 consecutive blank lines.
-A custom limit can be supplied via the constructor or the `maxBlankLines` config key.
+Set a custom limit with `--rule-config excessive-newlines:maxBlankLines=N`.
 
 ### Flagged
 ```gosu
@@ -5478,6 +5823,50 @@ function foo() {
   doSomethingElse()  // single blank line between statements - fine
 }
 ```
+
+</details>
+<details>
+<summary>field-order details</summary>
+
+Enforces that field declarations appear before constructors and methods.
+
+The conventional class layout is:
+
+  - Static fields
+  - Instance fields
+  - Constructors
+  - Methods
+
+A field (static or instance) is out of order when its source line is greater than the
+earliest constructor or method line in the class; property getters and setters count as methods.
+By default one violation per class summarizes all such fields;
+`field-order:collapseViolations=false` reports each.
+
+</details>
+<details>
+<summary>file-header details</summary>
+
+Checks that every source file has a comment header containing a required text.
+
+The header is every comment that comes before the file's first declaration, wherever the
+`package` and `uses` statements sit among them: above them, between them or after
+them. A block comment attached to the first declaration (even across a blank line) is that
+class's documentation and does not count, so put a `package` or `uses` statement
+after a block header; `//` lines there do count. A comment inside the class body does not
+count either.
+
+Two required config keys:
+
+  - `contains` - the comment must include this substring (e.g. `"Copyright"`); the
+      match is case-sensitive and sees the comment as written, delimiters included
+  - `commentStyle` - `"single"` for `//` lines (a run of adjacent `//`
+      lines is one comment), or `"multi"` for block comments
+
+Example: `--rule-config file-header:contains=Copyright,commentStyle=single`
+
+This rule is opt-in because the required header text is project-specific.
+If either config key is missing or blank, a one-time warning is logged and
+the rule skips all processing.
 
 </details>
 <details>
@@ -5559,6 +5948,82 @@ function process() {
 
 Blocks with fewer than three non-blank statements are not checked - too few
 peers to establish a reliable majority. Change that with the `minStatements` config key.
+
+</details>
+<details>
+<summary>long-line details</summary>
+
+Flags source lines that exceed the configured maximum character length.
+
+Long lines reduce readability and make side-by-side diffs harder to review.
+The default limit of 150 characters is a common industry standard
+that accommodates typical indentation levels while keeping content scannable.
+
+Configuration: `--rule-config long-line:maxLength=120`
+
+Default: 150 characters
+
+</details>
+<details>
+<summary>max-file-size details</summary>
+
+Detects source files that exceed a configurable maximum file size.
+
+Large files are harder to test, maintain, and understand. This rule
+encourages splitting large files into multiple smaller files.
+
+Configuration: `--rule-config max-file-size:maxSizeKb=200`
+
+Default: 200 KB
+
+</details>
+<details>
+<summary>max-function-lines details</summary>
+
+Flags functions and constructors whose source span exceeds a configurable maximum
+number of lines.
+
+Long functions are harder to understand and test. The line count is the raw
+source span from the first line of the declaration to the closing brace
+(inclusive), blank lines and comments included.
+
+Configuration: `--rule-config max-function-lines:maxLines=75`
+
+Default: 120 lines
+
+</details>
+<details>
+<summary>max-lines details</summary>
+
+Detects source files that exceed a configurable maximum number of lines.
+
+Files with too many lines are harder to understand and maintain.
+This rule encourages breaking large files into smaller, more focused modules.
+
+Configuration: `--rule-config max-lines:maxLines=25000`
+
+Default: 25,000 lines
+
+</details>
+<details>
+<summary>max-ncss details</summary>
+
+Detects source files that exceed a configurable number of Non-Commenting Source
+Statements (NCSS) - code lines that are neither blank nor comment-only.
+
+This is a more meaningful complement to `max-lines`: a file with 2,000 lines
+of Javadoc is not the same maintenance burden as 2,000 lines of logic.  By counting
+only actual code lines, this rule avoids penalizing well-documented files.
+
+A nested block comment is one comment, and a
+block-comment opener inside a string literal (for example `"/*"`) does not start one. A line
+that holds code counts as code even when a comment sits beside it, such as a trailing `//`
+comment. The one exception: the last line of a multi-line block comment counts as a comment even
+when code follows the closing delimiter.
+
+Configuration: `--rule-config max-ncss:maxNcss=500`
+
+Default: 500 NCSS lines
 
 </details>
 <details>
@@ -5696,8 +6161,7 @@ report every non-override between the overrides.
 class regardless of override grouping elsewhere, so they are excluded from the range
 computation and never widen the override zone.
 
-Only source-backed functions (those with a non-null `getDeclFunctionStmt()`)
-are considered, so synthetic and compiler-generated members are ignored.
+Compiler-generated members are ignored.
 
 At most one violation is reported per class.
 
@@ -5742,6 +6206,41 @@ package myApp.core          // Noncompliant - should be myapp.core
 package com.example.util    // Compliant
 package myapp.core          // Compliant
 ```
+
+</details>
+<details>
+<summary>print-statement examples</summary>
+
+Detects direct Gosu `print(...)` and `println(...)` calls.
+
+Only a call that resolves to the built-in is reported. A bare call whose arguments fit the
+built-in's single `print(Object)` always binds to the built-in, even in a class that declares
+its own `print(String)` or inherits one (verified on Gosu 1.18.7: the text goes to stdout and the
+own method never runs; `this.print(x)` is the call that reaches the own method). A call that
+does NOT fit the built-in, such as an own `print(a, b)` or `println(int)`, resolves to the
+declared function and is not reported.
+
+```gosu
+// Noncompliant
+function feed(petName : String) {
+  print("Feeding " + petName)
+}
+
+// Compliant
+function feedAndLog(petName : String) {
+  _logger.info("Feeding " + petName)
+}
+```
+
+Config, for code where these calls are intended, such as a command line tool (both empty by default):
+
+  - `allowedPackages` - comma-separated glob patterns matched against the package name
+  - `allowedClasses` - comma-separated glob patterns matched against the class name,
+      fully-qualified or simple. Classes nested in an allowed class, named or anonymous, are
+      allowed too. A program is allowed by its file name.
+
+A `*` matches any text, but the dot before it is literal: `petstore.cli.*` covers
+subpackages only, and `petstore.cli*` covers `petstore.cli` as well.
 
 </details>
 <details>
@@ -5982,6 +6481,32 @@ as the bare style, nor is anything written inside an anonymous class. Static met
 need `this.` to disambiguate field names from parameter names, so including them
 would skew the majority vote. A tie (equal number of this-qualified and bare accesses)
 is not flagged.
+
+</details>
+<details>
+<summary>undocumented-complex-function details</summary>
+
+Flags functions that exceed a cyclomatic complexity threshold AND lack adequate documentation.
+
+A function can be complex without being a maintenance risk if it is thoroughly documented.
+This rule surfaces the intersection of high complexity AND poor documentation - the combination
+most likely to slow down future reviewers or introduce bugs during modification.
+
+A function's documentation level comes from the comments it owns. The nearest documentation block
+above it counts: `full` when it has a `@param` or `@return` tag, else `block`.
+A `//` line between that block and the function does not break the link, and a documentation
+block on the declaration's own line counts too. Without a documentation block, the nearest plain
+block comment, or the run of `//` lines directly above, gives `inline` (or `block`
+when the run names a ticket such as `PROJ-123`). A star banner or an empty comment is a plain
+comment, not documentation.
+
+Default thresholds: `minScore=10` (cyclomatic), `minDocLevel=block`
+(a plain block-doc comment without structured @param/@return tags is acceptable).
+
+Configuration via `--rule-config undocumented-complex-function:minScore=N,minDocLevel=X`:
+
+  - `minScore` (int) - minimum cyclomatic score to require documentation
+  - `minDocLevel` (none|inline|block|full) - minimum acceptable documentation level
 
 </details>
 <details>
